@@ -1,0 +1,158 @@
+# AI Hub
+
+A native Windows desktop app (`dist\AIHub.exe`, WPF on .NET Framework 4.8, which ships with Windows 10/11) where
+Claude and ChatGPT agents work side by side:
+
+- **Projects -> chats -> agents.** Each project has a folder where its agents work and save results. Each chat
+  has its own agents and one combined timeline showing every agent's messages, tool use, inter-agent messages,
+  spawns and shared files.
+- **No API keys.** Agents run through the CLIs you are already logged in to:
+  Claude via `claude -p` (Claude Code), GPT via `codex exec` (Codex CLI with your ChatGPT login).
+- **Shared MCP tools.** The hub keeps ONE connection to each MCP server you configure and forwards every agent's
+  calls to it (`<server>__<tool>`). A "single writer" switch serializes calls for servers that only accept one
+  client or one action at a time (Roblox Studio, Blender, ...).
+- **Agents talk to each other and spawn helpers** through the hub's own MCP tools.
+- **Images and files:** attach files (button, drag and drop, or Ctrl+V a screenshot) to a task or message. Agents
+  can pass files to each other and show results to you with `share_file`.
+- **Live preview:** the "Files and live preview" panel lists the project's files (newest first) and renders
+  images, Markdown, text and code, reloading automatically when an agent changes the file.
+
+## Run
+
+Double-click `dist\AIHub.exe`. Requirements: `claude` (Claude Code) and `codex` (Codex CLI) installed and logged in,
+and Node.js (Codex is started via its `codex.js`).
+
+Type a task in the composer, pick **New Claude agent** or **New GPT agent** in the "To" menu, and press Enter.
+To talk to an existing agent, choose it in the same menu or click its chip above the chat. A finished agent is
+resumed (same session) with your message.
+
+## @mentions and other chats
+
+Type `@` in the message box for a list of agents (this chat first, then every other chat; arrows + Enter or Tab).
+- Mentions that **open** the message are the recipients: `@Pip @Pop check the build` goes to both, shown once as
+  "You -> Pip, Pop". `@all` = every agent of the chat. They win over the To button.
+- Mentions **inside** the text point an agent out: `@Pip ask @KeepDorm how the beds were made` goes to Pip only,
+  with a note naming KeepDorm, its model, status, chat and task, so Pip can `send_message` / `ask` it.
+- The To button lists the agents of every chat. Agents can message an agent of another chat by its exact name; the
+  message shows in both chats.
+
+## Choosing the model
+
+When you start a new agent, the model button next to the name picks its model (Default = the Settings default or
+the CLI's). Claude: Opus 5.6, Fable 5.2, Opus 5.5, Sonnet 5.6, Haiku 5.5. GPT: the models of your ChatGPT plan, read
+live from Codex's `~/.codex/models_cache.json`. Agents can pick one too: `spawn_agent(..., model)` (an id, a label or a
+short name such as `haiku`), and so can the control API (`start {..., model}`). The model is saved with the agent,
+used for every resumed run, and shown on its chip next to the Claude or GPT mark.
+
+## Reasoning effort
+
+The model button also picks the effort (low, medium, high, xhigh, max). GPT agents default to high, because the hub
+starts Codex with `--ignore-user-config` (without it Codex fell back to its own default, low). Claude agents default to
+Claude Code's own level. Change an existing agent's effort in its panel: it applies from its next run. Agents can set
+it with `spawn_agent(..., effort)`, and the control API with `start {effort}` or `effort {name, effort}`.
+
+## Hub tools every agent gets (MCP server "hub")
+
+| tool | what it does |
+|---|---|
+| `list_agents` | agents in the same chat and their status |
+| `send_message(to, text, files?)` | message an agent (or `user`), optionally with file paths |
+| `read_inbox` | get and clear pending messages |
+| `ask(to, question, files?, timeout_s?)` | send a question and wait for the reply; wakes the target if it is idle |
+| `spawn_agent(kind, name, task)` | start a `claude` or `gpt` helper in the same chat |
+| `wait_for_agent(name, timeout_s?)` | wait until an agent finishes its run and return its final output |
+| `share_file(path, caption?)` | show a file to the user in the chat with a live preview |
+
+How messaging works with one-shot CLI runs: a message to a running agent waits in its inbox (it reads it with
+`read_inbox`, or the hub resumes it with the message when its run ends). A message to a finished agent resumes
+its session right away (`claude --resume <id>` / `codex exec resume <id>`). A spawned helper's final answer is sent
+to its parent automatically.
+
+## Taking the hand on Studio / Blender
+
+On a single-writer server one agent at a time has the hand: the first agent to use one of its tools takes it when
+nobody holds it; every other agent gets "Not your turn" with the holder's name until the holder calls
+`release_control(server, give_to?)`, finishes its run, is stopped, or makes no call for 10 minutes. Agents also
+get `control_status` and `take_control(server)`. From outside the hub (a person or another Claude Code session
+driving Studio): `POST /api/<token>/control {"server":"Roblox_Studio","hold":true}` (and `hold:false` to free it;
+`force:true` overrides an agent). Every change is posted in the chat.
+
+## Safety limits (Settings)
+
+- max agents running at once (default 4; extra runs queue)
+- max spawn depth (default 2)
+- max agents per chat per session (default 12)
+- max messages between any two agents (default 12), which stops two AIs from ping-ponging forever
+- Stop per agent (agent panel, or right-click its chip) and "Stop all agents". These kill only processes AI Hub
+  started, by PID (`taskkill /T /PID`).
+- Claude permission mode (default `auto`: Claude Code's safety check lets normal work through, such as running
+  node or Blender, and blocks risky commands. `acceptEdits` refuses every shell command that is not read-only;
+  settings that still had it were moved to `auto` once. Refused tool calls are listed in red at the end of a run) and the GPT/Codex sandbox (default `workspace-write`, using Codex's unelevated Windows
+  sandbox).
+
+## Configure MCP servers
+
+Settings -> Shared MCP servers -> Add server:
+
+- **stdio**: Command (`node`, `npx`, `uvx`, a full path to an `.exe`/`.cmd`/`.js`), one argument per line,
+  optional `KEY=VALUE` environment lines.
+- **http**: URL of a streamable-HTTP MCP endpoint (`header:Name=Value` lines add HTTP headers).
+- **Single writer**: turn on for Roblox Studio, Blender and anything else that must see one call at a time.
+
+Example for testing: Command `node`, Arguments `<AI Hub folder>\test\echo-mcp.js`.
+
+Settings are saved in `%APPDATA%\AI-Hub\settings.json` (or `settings.json` next to the exe, if present).
+Projects and chats are in `%APPDATA%\AI-Hub\projects.json` and `%APPDATA%\AI-Hub\chats\`; logs in
+`%APPDATA%\AI-Hub\logs\<session>\` (one `.log` per agent with the raw CLI events, plus `hub.log` and `messages.log`).
+
+The agents only see the hub. Your own Claude Code MCP servers are not loaded (`--strict-mcp-config`), and your
+`~/.codex/config.toml` is not read (`--ignore-user-config`; the Codex login is still used). Nothing in your
+Claude or Codex configuration is modified.
+
+## Install
+
+```powershell
+git clone <repository url> AI-Hub
+cd AI-Hub
+powershell -ExecutionPolicy Bypass -File build.ps1
+.\dist\AIHub.exe
+```
+
+Needs git and the Roslyn C# compiler that ships with Visual Studio 2022 or Build Tools 2022 (no .NET SDK).
+
+## Build
+
+```powershell
+powershell -ExecutionPolicy Bypass -File build.ps1            # -> dist\AIHub.exe
+powershell -ExecutionPolicy Bypass -File build.ps1 -Out C:\somewhere\AIHub.exe
+```
+
+Output: `dist\AIHub.exe` (a single file, not tracked by git).
+
+## Updates
+
+AI Hub updates itself from the git remote of the folder it was built in.
+
+- **On launch** it fetches the remote in the background. When the branch has new commits, an **Update available**
+  card appears at the bottom of the sidebar (hover the button to see the changes).
+- **Update and restart** asks first (running agents are stopped), closes AI Hub, then `update.ps1` pulls
+  (`git pull --ff-only`), rebuilds into `dist\AIHub.next.exe`, swaps it in only if the build succeeded, and
+  starts AI Hub again with the same arguments. If anything fails, it says why and starts the previous version.
+- **By hand:** `powershell -ExecutionPolicy Bypass -File update.ps1` (close AI Hub first), or
+  `update.ps1 -CheckOnly` to only see what is waiting.
+- **Log:** `%APPDATA%\AI-Hub\update.log`. Turn the launch check off in Settings > Updates.
+- Local edits to tracked files that clash with the update stop the pull; commit or stash them first.
+
+## Layout
+
+- `src\Hub.cs`: agents, messaging, scheduling, CLI runners and output parsing, the hub MCP endpoint
+- `src\MiniHttp.cs`: a tiny HTTP server on 127.0.0.1 (random port; a random token in the URL)
+- `src\Downstream.cs`: MCP client for the shared servers (stdio and http), with the single-writer lock
+- `src\Store.cs`: projects, chats and timelines
+- `src\ui\`: WPF window, styles (`Styles.xaml`), settings and dialogs
+- `test\echo-mcp.js`: a dummy MCP server (echo, add, counter); `test\shot.ps1`: window screenshot helper
+- `src\Updater.cs`: the launch update check; `update.ps1`: pull, rebuild, restart
+
+For scripting and tests there is a local control API on the same port (token from `runtime.json` in the data
+folder): `POST /api/<token>/start {kind,name,task,files?,chat?}`, `/send {to,text,files?}`, `/stop {name?}`,
+`GET /api/<token>/state`. Run with `--settings <file> --data <dir>` to use an isolated test profile.

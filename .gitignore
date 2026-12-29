@@ -1,0 +1,21 @@
+# Build output (update.ps1 and build.ps1 rebuild it)
+dist/
+*.next.exe
+
+# Default folder for chat projects: your own work, not the tool
+projects/
+
+# Test runs: logs, chats and screenshots of local sessions
+test/data/
+test/evidence/
+test/projects/
+test/workspace/
+test/test-settings.json
+
+# Editors and OS
+.vs/
+.vscode/
+*.suo
+*.user
+Thumbs.db
+desktop.ini
