@@ -260,7 +260,7 @@ namespace AIHub
                     continue;
                 }
                 if (t.Length == 0) { flush(); continue; }
-                var hm = Regex.Match(t, @"^(#{1,6})\s+(.*)$");
+                var hm = HeadingRx.Match(t);
                 if (hm.Success)
                 {
                     flush();
@@ -270,7 +270,7 @@ namespace AIHub
                     AddInlines(h.Inlines, hm.Groups[2].Value, hs);
                     doc.Blocks.Add(h); continue;
                 }
-                var lm = Regex.Match(l, @"^(\s*)([-*+]|\d+[.)])\s+(.*)$");
+                var lm = ListRx.Match(l);
                 if (lm.Success)
                 {
                     flush();
@@ -343,11 +343,34 @@ namespace AIHub
             return selectableTemplate;
         }
 
+        static readonly Regex HeadingRx = new Regex(@"^(#{1,6})\s+(.*)$", RegexOptions.Compiled);
+        static readonly Regex ListRx = new Regex(@"^(\s*)([-*+]|\d+[.)])\s+(.*)$", RegexOptions.Compiled);
+        static readonly Regex InlineRx = new Regex(@"(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\))", RegexOptions.Compiled);
+        static readonly Regex LinkRx = new Regex(@"\[([^\]]+)\]\(([^)]+)\)", RegexOptions.Compiled);
+
+        // Cuts a long Markdown text into pieces of about maxLines lines, only at blank lines outside code fences and
+        // tables, so each piece renders on its own (a virtualized list then builds only the pieces on screen).
+        public static List<string> Chunks(string md, int maxLines = 60)
+        {
+            var lines = (md ?? "").Replace("\r\n", "\n").Split('\n');
+            var res = new List<string>();
+            var cur = new List<string>();
+            bool fence = false;
+            foreach (var l in lines)
+            {
+                var t = l.Trim();
+                if (t.StartsWith("```")) fence = !fence;
+                if (!fence && t.Length == 0 && cur.Count >= maxLines) { res.Add(string.Join("\n", cur)); cur.Clear(); continue; }
+                cur.Add(l);
+            }
+            if (cur.Count > 0) res.Add(string.Join("\n", cur));
+            return res;
+        }
+
         public static void AddInlines(InlineCollection into, string s, double size)
         {
-            var rx = new Regex(@"(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\))");
             int pos = 0;
-            foreach (Match m in rx.Matches(s))
+            foreach (Match m in InlineRx.Matches(s))
             {
                 if (m.Index > pos) into.Add(new Run(s.Substring(pos, m.Index - pos)));
                 var v = m.Value;
@@ -356,7 +379,7 @@ namespace AIHub
                     into.Add(new Run(v.Substring(1, v.Length - 2)) { FontFamily = V.F("MonoFont"), FontSize = size - 1.5, Background = V.B("RaisedBrush"), Foreground = V.B("YellowBrush") });
                 else
                 {
-                    var lm = Regex.Match(v, @"\[([^\]]+)\]\(([^)]+)\)");
+                    var lm = LinkRx.Match(v);
                     into.Add(new Run(lm.Groups[1].Value) { Foreground = V.B("AccentBrush"), ToolTip = lm.Groups[2].Value });
                 }
                 pos = m.Index + m.Length;

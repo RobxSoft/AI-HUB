@@ -16,6 +16,10 @@ Claude and ChatGPT agents work side by side:
   can pass files to each other and show results to you with `share_file`.
 - **Live preview:** the "Files and live preview" panel lists the project's files (newest first) and renders
   images, Markdown, text and code, reloading automatically when an agent changes the file.
+- **Long chats and big files stay fast.** The chat and large previews are virtualized lists: only what is on screen
+  is built. A message over 6 KB shows its start and a "Show the whole message" button. Markdown over 20 KB and
+  text over 256 KB are previewed in pieces. Set `AIHUB_PERF=1` to log the time of every chat or preview opening
+  (slow ones over 120 ms are always logged).
 
 ## Run
 
@@ -25,6 +29,11 @@ and Node.js (Codex is started via its `codex.js`).
 Type a task in the composer, pick **New Claude agent** or **New GPT agent** in the "To" menu, and press Enter.
 To talk to an existing agent, choose it in the same menu or click its chip above the chat. A finished agent is
 resumed (same session) with your message.
+
+A message to a busy agent waits in its inbox until the agent reads it (at the end of its current run, or when it
+calls `read_inbox`). Until then the message shows **Not read yet · Cancel**: Cancel takes it back, so the agent never
+sees it, and the bubble fades with "Cancelled before it was read". Sent to several agents at once, it is taken back
+from those that have not read it yet.
 
 ## @mentions and other chats
 
@@ -154,5 +163,6 @@ AI Hub updates itself from the git remote of the folder it was built in.
 - `src\Updater.cs`: the launch update check; `update.ps1`: pull, rebuild, restart
 
 For scripting and tests there is a local control API on the same port (token from `runtime.json` in the data
-folder): `POST /api/<token>/start {kind,name,task,files?,chat?}`, `/send {to,text,files?}`, `/stop {name?}`,
-`GET /api/<token>/state`. Run with `--settings <file> --data <dir>` to use an isolated test profile.
+folder): `POST /api/<token>/start {kind,name,task,files?,chat?}`, `/send {to,text,files?}`, `/stop {name?}`, `/cancel {id}` (a user message not read yet),
+`GET /api/<token>/state`, `/ui {op, arg}` (ops: focus, chat, scroll (0..1 or end), preview, files, settings,
+target, models, compose, submit, update-check). Run with `--settings <file> --data <dir>` to use an isolated test profile.

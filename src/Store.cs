@@ -28,6 +28,11 @@ namespace AIHub
         public string text { get; set; }
         public List<string> files { get; set; }
         public string time { get; set; }
+        // a message the user sent: the hub message ids it carries, the hub session they belong to (ids restart with
+        // every launch) and the recipients it was cancelled for before they read it
+        public List<int> msgs { get; set; }
+        public string session { get; set; }
+        public List<string> cancelledFor { get; set; }
         public ChatItem() { files = new List<string>(); time = DateTime.Now.ToString("o"); }
         [System.Web.Script.Serialization.ScriptIgnore] public DateTime When { get { DateTime t; return DateTime.TryParse(time, null, System.Globalization.DateTimeStyles.RoundtripKind, out t) ? t : DateTime.Now; } }
     }

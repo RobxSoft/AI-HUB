@@ -30,8 +30,11 @@ namespace AIHub
         // center
         readonly TextBlock chatTitle = new TextBlock(), chatSub = new TextBlock();
         readonly WrapPanel chips = new WrapPanel();
-        readonly StackPanel timeline = new StackPanel();
-        readonly ScrollViewer timelineScroll = new ScrollViewer();
+        // the chat: a virtualized list of TimelineRow, so only the messages on screen are built and laid out
+        readonly LazyList timeline = new LazyList(new Thickness(28, 18, 28, 8), 880);
+        ScrollViewer timelineScroll { get { return timeline.Scroller; } }
+        class TimelineRow { public ChatItem Item; public bool Grouped; public bool Fresh; }
+        readonly HashSet<int> expandedItems = new HashSet<int>();   // long messages the user opened in full
         readonly StackPanel workingRow = new StackPanel { Orientation = Orientation.Horizontal };
         readonly Border emptyState = new Border();
         // composer
@@ -115,6 +118,8 @@ namespace AIHub
             };
 
             hub.ChatItemAdded += (c, it) => Ui(() => OnItem(c, it));
+            hub.ChatItemChanged += (c, it) => Ui(() => { if (c == chatId) RefreshItemRow(it); });
+            hub.MessagesRead += ids => Ui(() => RefreshMessages(ids));
             hub.AgentChanged += a => Ui(() => OnAgentChanged(a));
             hub.AgentOutput += (a, l) => Ui(() => { if (a.Name == focusAgent && tabAgent.IsChecked == true) AppendRaw(l, true); });
             hub.HubLog += s => Ui(UpdateStatus);
@@ -128,6 +133,8 @@ namespace AIHub
                 else if (op == "compose") { input.Focus(); input.Text = arg ?? ""; input.CaretIndex = input.Text.Length; }
                 else if (op == "submit") { Submit(); }
                 else if (op == "models") { BuildModelPopup(); modelPopup.IsOpen = true; }
+                else if (op == "chat") { focusAgent = null; OpenChat(arg); }
+                else if (op == "scroll") { double y; if (arg == "end") timeline.ScrollToEndLater(); else if (double.TryParse(arg, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out y)) timelineScroll.ScrollToVerticalOffset(y * timelineScroll.ScrollableHeight); }
                 else if (op == "update-check") { CheckForUpdates(arg != "loud"); }
             });
             fsDebounce.Tick += (s, e) => { fsDebounce.Stop(); OnFilesChanged(); };
@@ -359,13 +366,12 @@ namespace AIHub
             g.Children.Add(headWrap);
 
             // timeline
-            timeline.MaxWidth = 880; timeline.Margin = new Thickness(28, 18, 28, 8);
-            var tlWrap = new StackPanel();
-            tlWrap.Children.Add(timeline);
+            timeline.Build = row => BuildRow((TimelineRow)row);
+            var tlWrap = new DockPanel();
             workingRow.MaxWidth = 880; workingRow.Margin = new Thickness(28, 0, 28, 16); workingRow.HorizontalAlignment = HorizontalAlignment.Stretch;
-            tlWrap.Children.Add(workingRow);
-            timelineScroll.Content = tlWrap; timelineScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-            Grid.SetRow(timelineScroll, 1); g.Children.Add(timelineScroll);
+            DockPanel.SetDock(workingRow, Dock.Bottom); tlWrap.Children.Add(workingRow);
+            tlWrap.Children.Add(timeline);
+            Grid.SetRow(tlWrap, 1); g.Children.Add(tlWrap);
 
             // empty state
             var es = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, MaxWidth = 460 };
@@ -745,7 +751,7 @@ namespace AIHub
         // ------------------------------------------------------------ chat open / header
         void ClearChat()
         {
-            timeline.Children.Clear(); chips.Children.Clear(); chatTitle.Text = "No chat"; chatSub.Text = "";
+            timeline.Rows.Clear(); chips.Children.Clear(); chatTitle.Text = "No chat"; chatSub.Text = "";
             emptyState.Visibility = Visibility.Visible;
         }
 
@@ -815,50 +821,100 @@ namespace AIHub
         }
 
         // ------------------------------------------------------------ timeline
-        void RebuildTimeline()
+        // Logs how long a UI step took, up to the moment the window has laid it out and is idle again (slow ones only).
+        void Timed(string what, Action step)
         {
-            timeline.Children.Clear(); liveImages.Clear();
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            step();
+            var build = sw.ElapsedMilliseconds;
+            Dispatcher.BeginInvoke(new Action(() => { if (sw.ElapsedMilliseconds >= 120 || PerfLog) hub.Log("UI " + what + ": " + build + " ms to build, " + sw.ElapsedMilliseconds + " ms until idle"); }), DispatcherPriority.ContextIdle);
+        }
+        static readonly bool PerfLog = Environment.GetEnvironmentVariable("AIHUB_PERF") == "1";
+
+        void RebuildTimeline() { Timed("timeline", RebuildTimelineNow); }
+        void RebuildTimelineNow()
+        {
+            timeline.Rows.Clear(); liveImages.Clear(); expandedItems.Clear();
             lastAgentInTimeline = null;
             if (chatId == null) { emptyState.Visibility = Visibility.Visible; return; }
             var items = hub.Store.ItemsOf(chatId);
             if (focusAgent != null) items = items.Where(i => i.agent == focusAgent || i.to == focusAgent).ToList();
-            foreach (var it in items.Skip(Math.Max(0, items.Count - 500))) AddItemView(it, false);
+            // every item of the chat: the list only builds what is on screen, so there is no need to cut old ones
+            foreach (var it in items) AddItemView(it, false);
             emptyState.Visibility = items.Count == 0 && focusAgent == null ? Visibility.Visible : Visibility.Collapsed;
             UpdateWorking();
-            Dispatcher.BeginInvoke(new Action(() => timelineScroll.ScrollToEnd()), DispatcherPriority.Background);
+            timeline.ScrollToEndLater();
         }
 
         void OnItem(string c, ChatItem it)
         {
             if (c != chatId) { UpdateBadges(); return; }
             if (focusAgent != null && it.agent != focusAgent && it.to != focusAgent) return;
-            bool atBottom = timelineScroll.VerticalOffset >= timelineScroll.ScrollableHeight - 40;
+            bool atBottom = timeline.AtBottom();
             emptyState.Visibility = Visibility.Collapsed;
             AddItemView(it, true);
             if (it.type == "file" && it.files.Count > 0) { tabFiles.IsChecked = true; ShowPreview(it.files[0]); }
-            if (atBottom) Dispatcher.BeginInvoke(new Action(() => timelineScroll.ScrollToEnd()), DispatcherPriority.Background);
+            if (atBottom) timeline.ScrollToEndLater();
         }
 
+        static readonly HashSet<string> ItemTypes = new HashSet<string> { "user", "agent", "tool", "msg", "spawn", "file", "status", "error" };
+
+        // Adds a row (cheap: no view yet). The grouping with the previous row is decided here, in order.
         void AddItemView(ChatItem it, bool animate)
         {
-            FrameworkElement v = null;
+            if (!ItemTypes.Contains(it.type ?? "")) return;
             bool grouped = (it.type == "agent" || it.type == "tool") && lastAgentInTimeline == it.agent && (it.When - lastAgentTime).TotalMinutes < 3;
+            if (it.type == "agent" || it.type == "tool") { lastAgentInTimeline = it.agent; lastAgentTime = it.When; } else lastAgentInTimeline = null;
+            timeline.Rows.Add(new TimelineRow { Item = it, Grouped = grouped, Fresh = animate });
+        }
+
+        // Builds the view of a row when it scrolls into range (and again after it was dropped off screen).
+        FrameworkElement BuildRow(TimelineRow row)
+        {
+            var it = row.Item;
+            FrameworkElement v = null;
             switch (it.type)
             {
-                case "user": v = UserBubble(it); lastAgentInTimeline = null; break;
-                case "agent": v = AgentBlock(it, grouped); lastAgentInTimeline = it.agent; lastAgentTime = it.When; break;
-                case "tool": v = ToolRow(it, grouped); lastAgentInTimeline = it.agent; lastAgentTime = it.When; break;
-                case "msg": v = MessageCard(it, false); lastAgentInTimeline = null; break;
-                case "spawn": v = MessageCard(it, true); lastAgentInTimeline = null; break;
-                case "file": v = FileCard(it); lastAgentInTimeline = null; break;
-                case "status": v = StatusRow(it); lastAgentInTimeline = null; break;
-                case "error": v = ErrorCard(it); lastAgentInTimeline = null; break;
+                case "user": v = UserBubble(it); break;
+                case "agent": v = AgentBlock(it, row.Grouped); break;
+                case "tool": v = ToolRow(it, row.Grouped); break;
+                case "msg": v = MessageCard(it, false); break;
+                case "spawn": v = MessageCard(it, true); break;
+                case "file": v = FileCard(it); break;
+                case "status": v = StatusRow(it); break;
+                case "error": v = ErrorCard(it); break;
             }
-            if (v == null) return;
+            if (v == null) return new Border();
             var copyText = it.text;
             if (it.type != "status") v.ContextMenu = V.Menu("Copy text", (Action)(() => { try { Clipboard.SetText(copyText ?? ""); } catch { } }));
-            timeline.Children.Add(v);
-            if (animate) V.FadeIn(v);
+            if (row.Fresh) { row.Fresh = false; V.FadeIn(v); }
+            return v;
+        }
+
+        // A long message shows its start and a button to open the rest (rendering 100 KB of Markdown at once stalls the UI).
+        const int LongText = 6000, LongTextShown = 3000;
+        FrameworkElement MessageText(ChatItem it, double size)
+        {
+            var text = it.text ?? "";
+            if (text.Length <= LongText || expandedItems.Contains(it.id)) return Markdown.Render(text, size);
+            int cut = text.LastIndexOf('\n', LongTextShown); if (cut < LongTextShown / 2) cut = LongTextShown;
+            var head = text.Substring(0, cut);
+            if (System.Text.RegularExpressions.Regex.Matches(head, "```").Count % 2 == 1) head += "\n```";   // close a code block cut in half
+            var sp = new StackPanel();
+            sp.Children.Add(Markdown.Render(head, size));
+            var lines = text.Count(ch => ch == '\n') + 1;
+            var more = V.Btn("Show the whole message (" + FormatSize(text.Length) + ", " + lines + " lines)", "GhostButton", "\uE70D");
+            more.HorizontalAlignment = HorizontalAlignment.Left; more.Margin = new Thickness(-8, 2, 0, 0);
+            more.Click += (s, e) =>
+            {
+                expandedItems.Add(it.id);
+                var full = Markdown.Render(text, size);
+                var parent = sp.Parent as Panel;
+                if (parent != null) { var i = parent.Children.IndexOf(sp); parent.Children.RemoveAt(i); parent.Children.Insert(i, full); }
+                else if (sp.Parent is Border) ((Border)sp.Parent).Child = full;
+            };
+            sp.Children.Add(more);
+            return sp;
         }
 
         string KindOf(string agent) { var a = hub.Find(agent); return a == null ? "claude" : a.Kind; }
@@ -890,7 +946,7 @@ namespace AIHub
         {
             var sp = new StackPanel();
             if (!grouped) sp.Children.Add(Header(it.agent, it.When));
-            sp.Children.Add(Markdown.Render(it.text));
+            sp.Children.Add(MessageText(it, 13.5));
             return WithAvatar(it.agent, sp, grouped);
         }
 
@@ -921,15 +977,68 @@ namespace AIHub
             var tm = V.T(it.When.ToString("HH:mm"), 11, "FaintBrush"); tm.Margin = new Thickness(10, 0, 0, 0); head.Children.Add(tm);
             sp.Children.Add(head);
             var body = new StackPanel();
-            body.Children.Add(Markdown.Render(it.text, 13.5));
+            body.Children.Add(MessageText(it, 13.5));
             if (it.files.Count > 0) body.Children.Add(Attachments(it.files, 320));
-            sp.Children.Add(new Border
+            var bubble = new Border
             {
                 Background = V.B("UserSoftBrush"), CornerRadius = new CornerRadius(14, 14, 4, 14), Padding = new Thickness(14, 10, 14, 11),
                 HorizontalAlignment = HorizontalAlignment.Right, MaxWidth = 640, Child = body
-            });
+            };
+            sp.Children.Add(bubble);
+            var foot = DeliveryFoot(it, bubble);
+            if (foot != null) sp.Children.Add(foot);
             sp.Margin = new Thickness(80, 18, 0, 0);
             return sp;
+        }
+
+        // Under a message of the user: "Not read yet · Cancel" while it waits in an inbox, "Cancelled" once taken back.
+        FrameworkElement DeliveryFoot(ChatItem it, Border bubble)
+        {
+            var names = (it.to ?? it.agent ?? "").Split(new[] { ", " }, StringSplitOptions.RemoveEmptyEntries);
+            var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 4, 4, 0) };
+            var cancelledFor = it.cancelledFor ?? new List<string>();
+            if (cancelledFor.Count > 0)
+            {
+                bool all = names.All(n => cancelledFor.Contains(n, StringComparer.OrdinalIgnoreCase));
+                if (all) bubble.Opacity = 0.45;
+                var ic = V.Icon("\uE711", 10, "FaintBrush"); ic.Margin = new Thickness(0, 1, 6, 0); row.Children.Add(ic);
+                row.Children.Add(V.T(all ? "Cancelled before it was read" : "Cancelled for " + string.Join(", ", cancelledFor), 11.5, "FaintBrush"));
+                return row;
+            }
+            var unread = hub.UnreadBy(it);
+            if (unread.Count == 0) return null;
+            var wait = V.Icon("\uE916", 10, "FaintBrush"); wait.Margin = new Thickness(0, 1, 6, 0); row.Children.Add(wait);
+            row.Children.Add(V.T(names.Length > 1 ? "Not read yet by " + string.Join(", ", unread) : "Not read yet", 11.5, "FaintBrush"));
+            var cancel = V.Btn("Cancel", "GhostButton", "\uE711");
+            cancel.Padding = new Thickness(8, 2, 8, 2); cancel.Margin = new Thickness(8, -3, 0, -3); cancel.FontSize = 11.5;
+            cancel.ToolTip = "Take this message back: " + string.Join(", ", unread) + (unread.Count > 1 ? " have" : " has") + " not read it yet";
+            cancel.Click += (s, e) =>
+            {
+                string err; hub.CancelItem(it, out err);
+                if (err != null) { cancel.IsEnabled = false; cancel.ToolTip = err; RefreshItemRow(it); }
+            };
+            row.Children.Add(cancel);
+            return row;
+        }
+
+        // Rebuilds the row of an item in place (its state changed: read, cancelled).
+        void RefreshItemRow(ChatItem it)
+        {
+            for (int i = 0; i < timeline.Rows.Count; i++)
+            {
+                var r = (TimelineRow)timeline.Rows[i];
+                if (r.Item == it || r.Item.id == it.id) { timeline.Rows[i] = new TimelineRow { Item = r.Item, Grouped = r.Grouped }; return; }
+            }
+        }
+
+        void RefreshMessages(List<int> ids)
+        {
+            for (int i = 0; i < timeline.Rows.Count; i++)
+            {
+                var r = (TimelineRow)timeline.Rows[i];
+                if (r.Item.msgs != null && r.Item.session == hub.SessionTag && r.Item.msgs.Intersect(ids).Any())
+                    timeline.Rows[i] = new TimelineRow { Item = r.Item, Grouped = r.Grouped };
+            }
         }
 
         FrameworkElement MessageCard(ChatItem it, bool spawn)
@@ -988,8 +1097,8 @@ namespace AIHub
             };
             render();
             holder.MouseLeftButtonUp += (s, e) => { tabFiles.IsChecked = true; ShowPreview(path); };
-            List<Action> l; if (!liveImages.TryGetValue(path, out l)) liveImages[path] = l = new List<Action>();
-            l.Add(render);
+            holder.Loaded += (s, e) => { List<Action> l; if (!liveImages.TryGetValue(path, out l)) liveImages[path] = l = new List<Action>(); if (!l.Contains(render)) l.Add(render); };
+            holder.Unloaded += (s, e) => { List<Action> l; if (liveImages.TryGetValue(path, out l)) l.Remove(render); };
             return holder;
         }
 
@@ -1262,7 +1371,7 @@ namespace AIHub
             foreach (var c in changed)
             {
                 List<Action> l;
-                if (liveImages.TryGetValue(c, out l)) foreach (var a in l) a();
+                if (liveImages.TryGetValue(c, out l)) foreach (var a in l.ToList()) a();
                 if (previewPath != null && string.Equals(c, previewPath, StringComparison.OrdinalIgnoreCase))
                 {
                     ShowPreview(previewPath, true);
@@ -1304,7 +1413,18 @@ namespace AIHub
             foreach (var s in d.EnumerateDirectories()) if (!SkipDirs.Contains(s.Name)) Walk(s, acc, depth + 1);
         }
 
-        void ShowPreview(string path, bool live = false)
+        void ShowPreview(string path, bool live = false) { Timed("preview " + Path.GetFileName(path), () => ShowPreviewNow(path, live)); }
+        double PreviewOffset()
+        {
+            var c = preview.Content;
+            if (c is ScrollViewer) return ((ScrollViewer)c).VerticalOffset;
+            if (c is LazyList) return ((LazyList)c).Scroller.VerticalOffset;
+            if (c is TextBox) return ((TextBox)c).VerticalOffset;
+            // (a LazyList of text pieces is handled above)
+            return 0;
+        }
+
+        void ShowPreviewNow(string path, bool live)
         {
             if (rightCol.Width.Value < 10) rightCol.Width = new GridLength(430);
             previewPath = path;
@@ -1332,15 +1452,43 @@ namespace AIHub
                 using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 using (var sr = new StreamReader(fs, true)) text = sr.ReadToEnd();
                 if (text.IndexOf('\0') >= 0) { preview.Content = V.Wrap("Binary file (" + FormatSize(fi.Length) + "). Use Open to view it.", 12.5, "FaintBrush"); return; }
-                double keepOffset = 0;
-                var oldSv = preview.Content as ScrollViewer;
-                if (live && oldSv != null) keepOffset = oldSv.VerticalOffset;
-                FrameworkElement content;
-                if (ext == ".md" || ext == ".markdown") content = Markdown.Render(text, 13);
-                else content = new TextBox { Style = V.S("CodeBox"), Text = text.Length > 400000 ? text.Substring(0, 400000) : text, TextWrapping = TextWrapping.NoWrap, Foreground = V.B("TextBrush") };
-                var sv = new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ext == ".md" ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto };
-                preview.Content = sv;
-                if (keepOffset > 0) Dispatcher.BeginInvoke(new Action(() => sv.ScrollToVerticalOffset(keepOffset)), DispatcherPriority.Background);
+                double keepOffset = live ? PreviewOffset() : 0;
+                Action<double> restore;
+                if (ext == ".md" || ext == ".markdown")
+                {
+                    if (text.Length <= 20000)
+                    {
+                        var sv = new ScrollViewer { Content = Markdown.Render(text, 13), VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+                        preview.Content = sv; restore = sv.ScrollToVerticalOffset;
+                    }
+                    else
+                    {
+                        // long Markdown: rendered in pieces, only the pieces on screen are built
+                        var list = new LazyList(new Thickness(0, 0, 6, 0)) { Build = o => Markdown.Render((string)o, 13) };
+                        foreach (var c in Markdown.Chunks(text)) list.Rows.Add(c);
+                        preview.Content = list; restore = list.Scroller.ScrollToVerticalOffset;
+                    }
+                }
+                else if (text.Length > 256 * 1024)
+                {
+                    // very long text: pieces of 200 lines in a virtualized list (one text box for all of it takes most of a second)
+                    var lines = text.Replace("\r\n", "\n").Split('\n');
+                    var list = new LazyList(new Thickness(0, 0, 6, 0), double.PositiveInfinity, true)
+                    {
+                        Build = o => new TextBox { Style = V.S("CodeBox"), Text = (string)o, TextWrapping = TextWrapping.NoWrap, Foreground = V.B("TextBrush"), IsUndoEnabled = false }
+                    };
+                    for (int i = 0; i < lines.Length; i += 200) list.Rows.Add(string.Join("\n", lines, i, Math.Min(200, lines.Length - i)));
+                    preview.Content = list; restore = list.Scroller.ScrollToVerticalOffset;
+                }
+                else
+                {
+                    // the text box scrolls itself, so it lays out only the visible lines (inside a ScrollViewer it would lay out all of them)
+                    var tb = new TextBox { Style = V.S("CodeBox"), Text = text, TextWrapping = TextWrapping.NoWrap, Foreground = V.B("TextBrush"),
+                        VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, IsUndoEnabled = false };
+                    tb.Resources[SystemColors.ControlBrushKey] = Brushes.Transparent;   // no white scroll bar corner
+                    preview.Content = tb; restore = tb.ScrollToVerticalOffset;
+                }
+                if (keepOffset > 0) Dispatcher.BeginInvoke(new Action(() => restore(keepOffset)), DispatcherPriority.Background);
             }
             catch (IOException) { if (!live) preview.Content = V.Wrap("The file is busy; it will refresh when it is written.", 12.5, "FaintBrush"); }
             catch (Exception ex) { preview.Content = V.Wrap("Cannot preview: " + ex.Message, 12.5, "FaintBrush"); }

@@ -27,6 +27,7 @@ namespace AIHub
         public int Depth, Runs, Pid;
         public Process Proc;
         public bool StopRequested, RunHadError;
+        public string PrevStatus = "done";   // status before a message queued it (restored if that message is cancelled)
         public bool RunForParent;      // this run serves the parent (first run, or woken by a parent message) => auto-report back
         public readonly List<OutLine> Output = new List<OutLine>();
         public readonly List<Msg> Inbox = new List<Msg>();
@@ -67,16 +68,20 @@ namespace AIHub
         public event Action<Msg> MessagePosted;
         public event Action<string> HubLog;
         public event Action<string, ChatItem> ChatItemAdded;
+        public event Action<string, ChatItem> ChatItemChanged;   // an item changed in place (cancelled message)
+        public event Action<List<int>> MessagesRead;              // these message ids left an inbox (delivered to the agent)
+        public readonly string SessionTag = Guid.NewGuid().ToString("N").Substring(0, 10);   // message ids are only unique within one launch
         public event Action<string, string> UiCommand;   // local API -> window (focus agent, preview file)
         public readonly Store Store;
 
         static readonly string[] ImageExt = { ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp" };
         public static bool IsImage(string p) { return ImageExt.Contains((Path.GetExtension(p) ?? "").ToLowerInvariant()); }
 
-        public ChatItem AddItem(string chatId, string type, string agent, string to, string text, IEnumerable<string> files = null)
+        public ChatItem AddItem(string chatId, string type, string agent, string to, string text, IEnumerable<string> files = null, List<int> msgs = null)
         {
             if (chatId == null) return null;
             var it = new ChatItem { type = type, agent = agent, to = to, text = text ?? "" };
+            if (msgs != null && msgs.Count > 0) { it.msgs = msgs.ToList(); it.session = SessionTag; }
             if (files != null) it.files.AddRange(files);
             Store.Add(chatId, it);
             var h = ChatItemAdded; if (h != null) h(chatId, it);
@@ -426,15 +431,68 @@ namespace AIHub
         {
             error = null;
             var sent = new List<string>();
+            var ids = new List<int>();
             foreach (var a in to)
             {
                 string err;
-                PostMessage("user", a.Name, text + RefsNote(refs ?? new List<Agent>(), a, fromChat), 0, false, files, a.ChatId, false, out err);
+                var m = PostMessage("user", a.Name, text + RefsNote(refs ?? new List<Agent>(), a, fromChat), 0, false, files, a.ChatId, false, out err);
                 if (err != null) { error = (error == null ? "" : error + "\n") + a.Name + ": " + err; continue; }
-                sent.Add(a.Name);
-                if (a.ChatId != fromChat) AddItem(a.ChatId, "user", a.Name, a.Name, "(sent from " + WhereOf(fromChat) + ") " + text, files);
+                sent.Add(a.Name); ids.Add(m.Id);
+                if (a.ChatId != fromChat) AddItem(a.ChatId, "user", a.Name, a.Name, "(sent from " + WhereOf(fromChat) + ") " + text, files, new List<int> { m.Id });
             }
-            if (sent.Count > 0) AddItem(fromChat, "user", sent[0], string.Join(", ", sent), text, files);
+            if (sent.Count > 0) AddItem(fromChat, "user", sent[0], string.Join(", ", sent), text, files, ids);
+        }
+
+        // ---------------------------------------------------------------- cancelling a message nobody has read yet
+        /// <summary>The agents that have not read this item's message yet (empty when it was read, cancelled, or is not a user message).</summary>
+        public List<string> UnreadBy(ChatItem it)
+        {
+            var res = new List<string>();
+            if (it == null || it.msgs == null || it.session != SessionTag) return res;
+            lock (L)
+                foreach (var a in agents)
+                    if (a.Inbox.Any(m => it.msgs.Contains(m.Id))) res.Add(a.Name);
+            return res;
+        }
+
+        /// <summary>Takes the item's unread messages back out of the inboxes. Returns the agents they were cancelled for.</summary>
+        public List<string> CancelItem(ChatItem it, out string error)
+        {
+            error = null;
+            var cancelled = new List<string>();
+            var changedAgents = new List<Agent>();
+            if (it == null || it.msgs == null || it.session != SessionTag) { error = "This message can no longer be cancelled."; return cancelled; }
+            lock (L)
+            {
+                foreach (var a in agents)
+                {
+                    int n = a.Inbox.RemoveAll(m => it.msgs.Contains(m.Id));
+                    if (n == 0) continue;
+                    cancelled.Add(a.Name); changedAgents.Add(a);
+                    // nothing left to wake it for: take it out of the queue and put its status back
+                    if (a.Inbox.Count == 0 && a.Status == "queued" && a.PendingPrompt == null && a.Proc == null)
+                    {
+                        queue.Remove(a);
+                        a.Status = string.IsNullOrEmpty(a.PrevStatus) || a.PrevStatus == "queued" || a.PrevStatus == "running" ? "done" : a.PrevStatus;
+                    }
+                }
+            }
+            if (cancelled.Count == 0) { error = it.cancelledFor != null && it.cancelledFor.Count > 0 ? "It was already cancelled." : "Too late: it was already read."; return cancelled; }
+            foreach (var a in changedAgents) { Out(a, "The user cancelled message #" + string.Join(", #", it.msgs) + " before you read it.", "info"); Changed(a); }
+            Log("User cancelled message #" + string.Join(", #", it.msgs) + " for " + string.Join(", ", cancelled));
+            MsgLogFile.Write("cancelled #" + string.Join(", #", it.msgs) + " for " + string.Join(", ", cancelled));
+            // mark every copy of the item (the chat it was typed in and the recipients' chats)
+            foreach (var chat in Store.Projects.SelectMany(p => p.chats).Select(c => c.id).ToList())
+            {
+                foreach (var x in Store.ItemsOf(chat).Where(x => x.session == SessionTag && x.msgs != null && x.msgs.Intersect(it.msgs).Any()))
+                {
+                    if (x.cancelledFor == null) x.cancelledFor = new List<string>();
+                    foreach (var n in cancelled) if (!x.cancelledFor.Contains(n)) x.cancelledFor.Add(n);
+                    Store.MarkDirty(chat);
+                    var h = ChatItemChanged; if (h != null) h(chat, x);
+                }
+            }
+            return cancelled;
         }
 
         public void SetEffort(Agent a, string effort)
@@ -530,6 +588,7 @@ namespace AIHub
                     bool canWake = !target.StopRequested || from == "user";
                     if (!target.Active && canWake)
                     {
+                        target.PrevStatus = target.Status;
                         target.StopRequested = false;
                         target.Status = "queued";
                         queue.Add(target);
@@ -541,8 +600,9 @@ namespace AIHub
             var h = MessagePosted; if (h != null) h(m);
             if (showItem)
             {
-                AddItem(chatId, from == "user" ? "user" : "msg", from == "user" ? to : from, to, m.Text, files);
-                if (target != null && target.ChatId != chatId) AddItem(target.ChatId, from == "user" ? "user" : "msg", from == "user" ? to : from, to, "(from " + WhereOf(chatId) + ") " + m.Text, files);
+                var ids = from == "user" ? new List<int> { m.Id } : null;
+                AddItem(chatId, from == "user" ? "user" : "msg", from == "user" ? to : from, to, m.Text, files, ids);
+                if (target != null && target.ChatId != chatId) AddItem(target.ChatId, from == "user" ? "user" : "msg", from == "user" ? to : from, to, "(from " + WhereOf(chatId) + ") " + m.Text, files, ids);
             }
             if (target != null) { Out(target, "Message #" + m.Id + " from " + from + ": " + m.Text + FilesBlock(files), "msg"); Changed(target); }
             if (resume) Pump();
@@ -566,7 +626,7 @@ namespace AIHub
         {
             while (true)
             {
-                Agent next = null; string prompt = null;
+                Agent next = null; string prompt = null; List<int> delivered = null;
                 lock (L)
                 {
                     int running = agents.Count(a => a.Status == "running");
@@ -577,6 +637,7 @@ namespace AIHub
                     {
                         if (next.Inbox.Count == 0) { if (next.Status == "queued") next.Status = "done"; continue; }
                         var list = next.Inbox.ToList(); next.Inbox.Clear();
+                        delivered = list.Select(m => m.Id).ToList();
                         next.DeliveredThisRun.Clear();
                         foreach (var m in list) { next.DeliveredThisRun.Add(m.Id); next.PendingImages.AddRange(m.Files.Where(IsImage)); }
                         next.RunForParent = list.Any(m => m.From == next.Parent);
@@ -586,6 +647,7 @@ namespace AIHub
                     }
                     next.Status = "running";
                 }
+                if (delivered != null) { var h = MessagesRead; if (h != null) h(delivered); }
                 StartRun(next, prompt);
             }
         }
@@ -725,7 +787,7 @@ namespace AIHub
                 if (!a.StopRequested && a.RunForParent && a.Parent != "user" && !a.MessagedThisRun.Contains(a.Parent) && !parentWaiting)
                 { notifyParent = true; parent = a.Parent; }
 
-                if (!a.StopRequested && a.Inbox.Count > 0 && !queue.Contains(a)) { a.Status = "queued"; queue.Add(a); }
+                if (!a.StopRequested && a.Inbox.Count > 0 && !queue.Contains(a)) { a.PrevStatus = a.Status; a.Status = "queued"; queue.Add(a); }
             }
             ReleaseAllOf(a.Name);
             a.Log.Write("=== run ended, exit code " + exitCode + ", status " + a.Status);
@@ -1109,6 +1171,7 @@ namespace AIHub
                     {
                         List<Msg> list;
                         lock (L) { list = me.Inbox.ToList(); me.Inbox.Clear(); foreach (var m in list) me.DeliveredThisRun.Add(m.Id); }
+                        if (list.Count > 0) { var h = MessagesRead; if (h != null) h(list.Select(m => m.Id).ToList()); }
                         return Text(list.Count == 0 ? "No new messages." : FormatMsgs(list));
                     }
                 case "ask":
@@ -1238,6 +1301,16 @@ namespace AIHub
                         SetEffort(ag, J.S_(b, "effort"));
                         return HttpResp.Json(J.Str(J.D("ok", true, "effort", ag.Effort)));
                     }
+                case "cancel":
+                    {
+                        // {id}: cancel the user's message #id if its recipients have not read it yet
+                        int id = J.I(b, "id", 0);
+                        var item = Store.Projects.SelectMany(p => p.chats).SelectMany(c => Store.ItemsOf(c.id))
+                            .FirstOrDefault(x => x.type == "user" && x.session == SessionTag && x.msgs != null && x.msgs.Contains(id));
+                        if (item == null) return HttpResp.Json(J.Str(J.D("ok", false, "error", "no message #" + id + " from the user in this session")));
+                        string cerr; var who = CancelItem(item, out cerr);
+                        return HttpResp.Json(J.Str(cerr != null ? J.D("ok", false, "error", cerr) : J.D("ok", true, "cancelledFor", who)));
+                    }
                 case "ui":
                     { var h = UiCommand; if (h != null) h(J.S_(b, "op"), J.S_(b, "arg")); return HttpResp.Json(J.Str(J.D("ok", true))); }
                 case "control":
@@ -1266,7 +1339,7 @@ namespace AIHub
                     return HttpResp.Json(J.Str(J.D("ok", true)));
                 case "state":
                     {
-                        var ag = Agents.Select(x => (object)J.D("name", x.Name, "chat", x.ChatId, "kind", x.Kind, "model", x.Model, "effort", x.Effort, "status", x.Status, "parent", x.Parent, "depth", x.Depth, "runs", x.Runs, "session", x.SessionId, "lastResult", x.LastResult)).ToArray();
+                        object[] ag; lock (L) ag = Agents.Select(x => (object)J.D("name", x.Name, "chat", x.ChatId, "kind", x.Kind, "model", x.Model, "effort", x.Effort, "status", x.Status, "parent", x.Parent, "depth", x.Depth, "runs", x.Runs, "session", x.SessionId, "lastResult", x.LastResult, "inbox", x.Inbox.Select(m => (object)m.Id).ToArray())).ToArray();
                         var ms = Messages.Select(x => (object)J.D("id", x.Id, "from", x.From, "to", x.To, "text", x.Text, "ask", x.ExpectsReply, "note", x.Note)).ToArray();
                         var ds = downstreams.Select(x => (object)J.D("name", x.Cfg.name, "status", x.Status)).ToArray();
                         var pj = Store.Projects.Select(p => (object)J.D("id", p.id, "name", p.name, "folder", p.folder, "chats", p.chats.Select(c => (object)J.D("id", c.id, "name", c.name)).ToArray())).ToArray();
