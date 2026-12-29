@@ -19,3 +19,7 @@ test/test-settings.json
 *.user
 Thumbs.db
 desktop.ini
+
+# dotnet build output
+bin/
+obj/

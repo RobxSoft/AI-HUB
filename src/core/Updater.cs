@@ -18,18 +18,22 @@ namespace AIHub
 
     public static class Updater
     {
-        // The source folder: the exe lives in <root>\dist\AIHub.exe.
+        // The source folder: walk up from the app (dist\AIHub.exe, or dist/AI Hub.app/Contents/MacOS/AIHub on a Mac)
+        // to the folder that holds the build script.
         public static string Root
         {
             get
             {
-                var exeDir = Path.GetDirectoryName(Process.GetCurrentProcess().MainModule.FileName);
-                var up = Path.GetDirectoryName(exeDir);
-                return up != null && File.Exists(Path.Combine(up, "update.ps1")) ? up : exeDir;
+                var dir = AppContext.BaseDirectory;
+                for (var d = new DirectoryInfo(dir); d != null; d = d.Parent)
+                    if (File.Exists(Path.Combine(d.FullName, "build.ps1")) && File.Exists(Path.Combine(d.FullName, "update.ps1"))) return d.FullName;
+                return dir;
             }
         }
 
-        public static bool IsClone { get { return Directory.Exists(Path.Combine(Root, ".git")) && File.Exists(Path.Combine(Root, "update.ps1")); } }
+        public static string Script { get { return Path.Combine(Root, Util.IsWindows ? "update.ps1" : "update.sh"); } }
+
+        public static bool IsClone { get { return Directory.Exists(Path.Combine(Root, ".git")) && File.Exists(Script); } }
 
         static string Git(string args, int timeoutMs, out int code)
         {
@@ -73,14 +77,21 @@ namespace AIHub
             });
         }
 
-        // Starts update.ps1, which waits for this process to exit, pulls, rebuilds and starts AI Hub again.
+        // Starts the update script, which waits for this process to exit, pulls, rebuilds and starts AI Hub again.
         public static void StartUpdate()
         {
             var args = Environment.GetCommandLineArgs().Skip(1).Select(a => a.Contains(' ') ? "\"" + a + "\"" : a);
             var restartArgs = string.Join(" ", args);
-            var script = Path.Combine(Root, "update.ps1");
-            var cmd = "-NoProfile -ExecutionPolicy Bypass -File \"" + script + "\" -WaitPid " + Process.GetCurrentProcess().Id + " -Restart";
-            var psi = new ProcessStartInfo("powershell.exe", cmd) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Root };
+            var pid = Environment.ProcessId.ToString();
+            ProcessStartInfo psi;
+            if (Util.IsWindows)
+                psi = new ProcessStartInfo("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -File \"" + Script + "\" -WaitPid " + pid + " -Restart");
+            else
+            {
+                psi = new ProcessStartInfo("/bin/bash");
+                foreach (var x in new[] { Script, "--wait-pid", pid, "--restart" }) psi.ArgumentList.Add(x);
+            }
+            psi.UseShellExecute = false; psi.CreateNoWindow = true; psi.WorkingDirectory = Root;
             psi.EnvironmentVariables["AIHUB_RESTART_ARGS"] = restartArgs;   // an env var keeps quoted paths intact
             Process.Start(psi);
         }

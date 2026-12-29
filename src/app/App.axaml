@@ -1,0 +1,266 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="AIHub.App"
+             Name="AI Hub"
+             RequestedThemeVariant="Dark">
+  <!-- Theme of AI Hub: the dark palette, fonts and the few control looks the code-built UI asks for by class. -->
+  <Application.Resources>
+    <SolidColorBrush x:Key="BgBrush" Color="#0E1014"/>
+    <SolidColorBrush x:Key="SidebarBrush" Color="#121419"/>
+    <SolidColorBrush x:Key="SurfaceBrush" Color="#16191F"/>
+    <SolidColorBrush x:Key="CardBrush" Color="#1B1F26"/>
+    <SolidColorBrush x:Key="CardHoverBrush" Color="#222730"/>
+    <SolidColorBrush x:Key="RaisedBrush" Color="#262B35"/>
+    <SolidColorBrush x:Key="LineBrush" Color="#262A32"/>
+    <SolidColorBrush x:Key="LineStrongBrush" Color="#333945"/>
+    <SolidColorBrush x:Key="TextBrush" Color="#E7E9EE"/>
+    <SolidColorBrush x:Key="SubBrush" Color="#A0A7B4"/>
+    <SolidColorBrush x:Key="FaintBrush" Color="#6A717E"/>
+    <SolidColorBrush x:Key="AccentBrush" Color="#8AA4FF"/>
+    <SolidColorBrush x:Key="AccentStrongBrush" Color="#5B7CF0"/>
+    <SolidColorBrush x:Key="AccentSoftBrush" Color="#1E2640"/>
+    <SolidColorBrush x:Key="ClaudeBrush" Color="#E59366"/>
+    <SolidColorBrush x:Key="ClaudeSoftBrush" Color="#2A1E18"/>
+    <SolidColorBrush x:Key="GptBrush" Color="#56C695"/>
+    <SolidColorBrush x:Key="GptSoftBrush" Color="#16271F"/>
+    <SolidColorBrush x:Key="UserSoftBrush" Color="#232A44"/>
+    <SolidColorBrush x:Key="RedBrush" Color="#F27C85"/>
+    <SolidColorBrush x:Key="RedSoftBrush" Color="#2C1A1D"/>
+    <SolidColorBrush x:Key="YellowBrush" Color="#E9C57E"/>
+    <SolidColorBrush x:Key="GreenBrush" Color="#8FD18B"/>
+    <SolidColorBrush x:Key="CodeBgBrush" Color="#0A0C10"/>
+
+    <FontFamily x:Key="UiFont">Segoe UI Variable Text, Segoe UI, Helvetica Neue, Arial</FontFamily>
+    <FontFamily x:Key="DisplayFont">Segoe UI Variable Display, Segoe UI, Helvetica Neue, Arial</FontFamily>
+    <FontFamily x:Key="MonoFont">Cascadia Mono, Consolas, Menlo, DejaVu Sans Mono, monospace</FontFamily>
+    <FontFamily x:Key="ContentControlThemeFontFamily">Segoe UI Variable Text, Segoe UI, Helvetica Neue, Arial</FontFamily>
+
+    <!-- Fluent control colours -->
+    <StaticResource x:Key="TextControlBackground" ResourceKey="SurfaceBrush"/>
+    <StaticResource x:Key="TextControlBackgroundPointerOver" ResourceKey="SurfaceBrush"/>
+    <StaticResource x:Key="TextControlBackgroundFocused" ResourceKey="SurfaceBrush"/>
+    <StaticResource x:Key="TextControlBorderBrush" ResourceKey="LineStrongBrush"/>
+    <StaticResource x:Key="TextControlBorderBrushPointerOver" ResourceKey="FaintBrush"/>
+    <StaticResource x:Key="TextControlBorderBrushFocused" ResourceKey="AccentStrongBrush"/>
+    <StaticResource x:Key="TextControlForeground" ResourceKey="TextBrush"/>
+    <StaticResource x:Key="TextControlForegroundPointerOver" ResourceKey="TextBrush"/>
+    <StaticResource x:Key="TextControlForegroundFocused" ResourceKey="TextBrush"/>
+    <StaticResource x:Key="TextControlPlaceholderForeground" ResourceKey="FaintBrush"/>
+    <StaticResource x:Key="TextControlPlaceholderForegroundPointerOver" ResourceKey="FaintBrush"/>
+    <StaticResource x:Key="TextControlPlaceholderForegroundFocused" ResourceKey="FaintBrush"/>
+    <StaticResource x:Key="TextControlSelectionHighlightColor" ResourceKey="AccentStrongBrush"/>
+    <Thickness x:Key="TextControlBorderThemeThicknessFocused">1</Thickness>
+    <StaticResource x:Key="ComboBoxBackground" ResourceKey="SurfaceBrush"/>
+    <StaticResource x:Key="ComboBoxBackgroundPointerOver" ResourceKey="SurfaceBrush"/>
+    <StaticResource x:Key="ComboBoxBackgroundPressed" ResourceKey="SurfaceBrush"/>
+    <StaticResource x:Key="ComboBoxBorderBrush" ResourceKey="LineStrongBrush"/>
+    <StaticResource x:Key="ComboBoxBorderBrushPointerOver" ResourceKey="FaintBrush"/>
+    <StaticResource x:Key="ComboBoxDropDownBackground" ResourceKey="RaisedBrush"/>
+    <StaticResource x:Key="ComboBoxDropDownBorderBrush" ResourceKey="LineStrongBrush"/>
+    <StaticResource x:Key="MenuFlyoutPresenterBackground" ResourceKey="RaisedBrush"/>
+    <StaticResource x:Key="MenuFlyoutPresenterBorderBrush" ResourceKey="LineStrongBrush"/>
+    <StaticResource x:Key="FlyoutPresenterBackground" ResourceKey="RaisedBrush"/>
+    <StaticResource x:Key="FlyoutBorderThemeBrush" ResourceKey="LineStrongBrush"/>
+    <StaticResource x:Key="ToolTipBackground" ResourceKey="RaisedBrush"/>
+    <StaticResource x:Key="ToolTipBorderBrush" ResourceKey="LineStrongBrush"/>
+    <StaticResource x:Key="ToolTipForeground" ResourceKey="TextBrush"/>
+    <Thickness x:Key="FlyoutContentPadding">6</Thickness>
+
+    <ControlTemplate x:Key="FlatButton" TargetType="Button">
+      <Border Name="b" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+              BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{TemplateBinding CornerRadius}"
+              Padding="{TemplateBinding Padding}">
+        <ContentPresenter Name="cp" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                          HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                          VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                          Foreground="{TemplateBinding Foreground}"/>
+      </Border>
+    </ControlTemplate>
+  </Application.Resources>
+
+  <Application.Styles>
+    <FluentTheme>
+      <FluentTheme.Palettes>
+        <ColorPaletteResources x:Key="Dark" Accent="#5B7CF0" RegionColor="#0E1014" BaseHigh="#E7E9EE"
+                               ChromeLow="#16191F" ChromeMediumLow="#1B1F26" ChromeMedium="#16191F" ChromeHigh="#4C5463"
+                               AltHigh="#0E1014" ListLow="#14FFFFFF" ListMedium="#26FFFFFF"/>
+      </FluentTheme.Palettes>
+    </FluentTheme>
+
+    <Style Selector="Window">
+      <Setter Property="Background" Value="{StaticResource BgBrush}"/>
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+      <Setter Property="FontFamily" Value="{StaticResource UiFont}"/>
+      <Setter Property="FontSize" Value="13"/>
+    </Style>
+
+    <!-- Buttons: ghost (default), outline, primary, icon -->
+    <Style Selector="Button.ghost, Button.outline, Button.icon">
+      <Setter Property="Template" Value="{StaticResource FlatButton}"/>
+      <Setter Property="Foreground" Value="{StaticResource SubBrush}"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Padding" Value="10,6"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="CornerRadius" Value="8"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="Cursor" Value="Hand"/>
+    </Style>
+    <Style Selector="Button.ghost:pointerover /template/ Border#b, Button.outline:pointerover /template/ Border#b, Button.icon:pointerover /template/ Border#b">
+      <Setter Property="Background" Value="{StaticResource CardHoverBrush}"/>
+    </Style>
+    <Style Selector="Button.ghost:pointerover, Button.icon:pointerover">
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+    </Style>
+    <Style Selector="Button.ghost:pressed /template/ Border#b, Button.outline:pressed /template/ Border#b, Button.icon:pressed /template/ Border#b">
+      <Setter Property="Background" Value="{StaticResource RaisedBrush}"/>
+    </Style>
+    <Style Selector="Button.ghost:disabled, Button.outline:disabled, Button.icon:disabled">
+      <Setter Property="Opacity" Value="0.4"/>
+    </Style>
+    <Style Selector="Button.outline">
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="BorderBrush" Value="{StaticResource LineStrongBrush}"/>
+      <Setter Property="Foreground" Value="{StaticResource TextBrush}"/>
+    </Style>
+    <Style Selector="Button.icon">
+      <Setter Property="Width" Value="32"/>
+      <Setter Property="Height" Value="32"/>
+      <Setter Property="Padding" Value="0"/>
+    </Style>
+    <Style Selector="Button.primary">
+      <Setter Property="Template" Value="{StaticResource FlatButton}"/>
+      <Setter Property="Foreground" Value="White"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Padding" Value="14,7"/>
+      <Setter Property="CornerRadius" Value="8"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Background">
+        <LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
+          <GradientStop Color="#6886F5" Offset="0"/>
+          <GradientStop Color="#5574E8" Offset="1"/>
+        </LinearGradientBrush>
+      </Setter>
+    </Style>
+    <Style Selector="Button.primary:pointerover /template/ Border#b"><Setter Property="Opacity" Value="0.9"/></Style>
+    <Style Selector="Button.primary:pressed /template/ Border#b"><Setter Property="Opacity" Value="0.75"/></Style>
+    <Style Selector="Button.primary:disabled /template/ Border#b"><Setter Property="Opacity" Value="0.35"/></Style>
+    <Style Selector="Button:pressed"><Setter Property="RenderTransform" Value="none"/></Style>
+
+    <!-- Text boxes -->
+    <Style Selector="TextBox">
+      <Setter Property="CornerRadius" Value="8"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Padding" Value="8,6"/>
+      <Setter Property="MinHeight" Value="30"/>
+    </Style>
+    <Style Selector="TextBox.bare">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Padding" Value="2"/>
+      <Setter Property="FontSize" Value="14"/>
+    </Style>
+    <Style Selector="TextBox.bare:pointerover /template/ Border#PART_BorderElement, TextBox.bare:focus /template/ Border#PART_BorderElement">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+    </Style>
+
+    <Style Selector="SelectableTextBlock">
+      <Setter Property="SelectionBrush" Value="#735B7CF0"/>
+      <Setter Property="Cursor" Value="IBeam"/>
+    </Style>
+
+    <!-- Lists -->
+    <Style Selector="ListBox">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
+    </Style>
+    <Style Selector="ListBoxItem">
+      <Setter Property="Padding" Value="10,8"/>
+      <Setter Property="Margin" Value="0,1"/>
+      <Setter Property="CornerRadius" Value="8"/>
+    </Style>
+    <Style Selector="ListBoxItem /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="CornerRadius" Value="8"/>
+    </Style>
+    <Style Selector="ListBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource CardHoverBrush}"/>
+    </Style>
+    <Style Selector="ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter, ListBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{StaticResource AccentSoftBrush}"/>
+    </Style>
+
+    <!-- Tab-like radio buttons -->
+    <Style Selector="RadioButton.tab">
+      <Setter Property="Foreground" Value="{StaticResource SubBrush}"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Name="b" CornerRadius="7" Padding="12,5" Background="Transparent" Margin="0,0,4,0">
+            <ContentPresenter Content="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}"/>
+          </Border>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="RadioButton.tab:pointerover"><Setter Property="Foreground" Value="{StaticResource TextBrush}"/></Style>
+    <Style Selector="RadioButton.tab:checked"><Setter Property="Foreground" Value="{StaticResource TextBrush}"/></Style>
+    <Style Selector="RadioButton.tab:checked /template/ Border#b"><Setter Property="Background" Value="{StaticResource RaisedBrush}"/></Style>
+
+    <Style Selector="GridSplitter">
+      <Setter Property="Background" Value="{StaticResource LineBrush}"/>
+      <Setter Property="MinWidth" Value="1"/>
+      <Setter Property="MinHeight" Value="1"/>
+    </Style>
+
+    <Style Selector="FlyoutPresenter">
+      <Setter Property="CornerRadius" Value="10"/>
+      <Setter Property="Padding" Value="6"/>
+      <Setter Property="MaxWidth" Value="560"/>
+      <Setter Property="MaxHeight" Value="2000"/>
+    </Style>
+
+    <!-- Motion: a running dot breathes, the three "working" dots blink in turn -->
+    <Style Selector="Ellipse.pulse">
+      <Style.Animations>
+        <Animation Duration="0:0:1.6" IterationCount="Infinite">
+          <KeyFrame Cue="0%"><Setter Property="Opacity" Value="1"/></KeyFrame>
+          <KeyFrame Cue="50%"><Setter Property="Opacity" Value="0.35"/></KeyFrame>
+          <KeyFrame Cue="100%"><Setter Property="Opacity" Value="1"/></KeyFrame>
+        </Animation>
+      </Style.Animations>
+    </Style>
+    <Style Selector="Ellipse.blink0">
+      <Style.Animations>
+        <Animation Duration="0:0:1" IterationCount="Infinite">
+          <KeyFrame Cue="0%"><Setter Property="Opacity" Value="0.2"/></KeyFrame>
+          <KeyFrame Cue="50%"><Setter Property="Opacity" Value="1"/></KeyFrame>
+          <KeyFrame Cue="100%"><Setter Property="Opacity" Value="0.2"/></KeyFrame>
+        </Animation>
+      </Style.Animations>
+    </Style>
+    <Style Selector="Ellipse.blink1">
+      <Style.Animations>
+        <Animation Duration="0:0:1" IterationCount="Infinite" Delay="0:0:0.16">
+          <KeyFrame Cue="0%"><Setter Property="Opacity" Value="0.2"/></KeyFrame>
+          <KeyFrame Cue="50%"><Setter Property="Opacity" Value="1"/></KeyFrame>
+          <KeyFrame Cue="100%"><Setter Property="Opacity" Value="0.2"/></KeyFrame>
+        </Animation>
+      </Style.Animations>
+    </Style>
+    <Style Selector="Ellipse.blink2">
+      <Style.Animations>
+        <Animation Duration="0:0:1" IterationCount="Infinite" Delay="0:0:0.32">
+          <KeyFrame Cue="0%"><Setter Property="Opacity" Value="0.2"/></KeyFrame>
+          <KeyFrame Cue="50%"><Setter Property="Opacity" Value="1"/></KeyFrame>
+          <KeyFrame Cue="100%"><Setter Property="Opacity" Value="0.2"/></KeyFrame>
+        </Animation>
+      </Style.Animations>
+    </Style>
+  </Application.Styles>
+</Application>

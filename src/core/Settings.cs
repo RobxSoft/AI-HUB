@@ -82,16 +82,16 @@ namespace AIHub
             if (maxAgents < 1) maxAgents = 1;
             if (maxMessagesPerPair < 1) maxMessagesPerPair = 1;
             if (string.IsNullOrWhiteSpace(workDir))
-                workDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "AI-Hub", "projects");
+                workDir = Path.Combine(Util.DocumentsDir, "AI-Hub", "projects");
             if (string.IsNullOrWhiteSpace(claudePath))
             {
-                var p = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "bin", "claude.exe");
+                var p = Path.Combine(Util.Home, ".local", "bin", Util.IsWindows ? "claude.exe" : "claude");
                 claudePath = File.Exists(p) ? p : (Util.Which("claude") ?? "claude");
             }
             if (string.IsNullOrWhiteSpace(codexPath))
             {
                 var js = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm", "node_modules", "@openai", "codex", "bin", "codex.js");
-                codexPath = File.Exists(js) ? js : (Util.Which("codex") ?? "codex");
+                codexPath = Util.IsWindows && File.Exists(js) ? js : (Util.Which("codex") ?? "codex");
             }
             if (string.IsNullOrWhiteSpace(claudePermissionMode)) claudePermissionMode = "auto";
             // acceptEdits refuses every non read-only shell command in -p runs (node, blender...): move the old default to auto once

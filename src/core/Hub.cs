@@ -709,7 +709,8 @@ namespace AIHub
                     "-c", "mcp_servers.hub.default_tools_approval_mode=\"approve\"",
                     "-c", "approval_policy=\"never\"",
                     "-c", "sandbox_mode=\"" + Cfg.codexSandbox + "\"",
-                    "-c", "windows.sandbox=\"unelevated\"" });
+                    });
+                if (Util.IsWindows) { args.Add("-c"); args.Add("windows.sandbox=\"unelevated\""); }
                 if (!resume) { args.Add("-s"); args.Add(Cfg.codexSandbox); }
                 var ge = a.Effort != "" ? a.Effort : (Models.NormEffort(Cfg.codexEffort) != "" ? Models.NormEffort(Cfg.codexEffort) : "high");
                 args.Add("--effort"); args.Add(ge);

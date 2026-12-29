@@ -1,7 +1,7 @@
 # AI Hub
 
-A native Windows desktop app (`dist\AIHub.exe`, WPF on .NET Framework 4.8, which ships with Windows 10/11) where
-Claude and ChatGPT agents work side by side:
+A desktop app for Windows and macOS (and Linux) where Claude and ChatGPT agents work side by side. It is built with
+Avalonia on .NET 10: `dist\AIHub.exe` on Windows, `dist/AI Hub.app` on a Mac.
 
 - **Projects -> chats -> agents.** Each project has a folder where its agents work and save results. Each chat
   has its own agents and one combined timeline showing every agent's messages, tool use, inter-agent messages,
@@ -12,7 +12,7 @@ Claude and ChatGPT agents work side by side:
   calls to it (`<server>__<tool>`). A "single writer" switch serializes calls for servers that only accept one
   client or one action at a time (Roblox Studio, Blender, ...).
 - **Agents talk to each other and spawn helpers** through the hub's own MCP tools.
-- **Images and files:** attach files (button, drag and drop, or Ctrl+V a screenshot) to a task or message. Agents
+- **Images and files:** attach files (button, drag and drop, or paste a screenshot with Ctrl+V / Cmd+V) to a task or message. Agents
   can pass files to each other and show results to you with `share_file`.
 - **Live preview:** the "Files and live preview" panel lists the project's files (newest first) and renders
   images, Markdown, text and code, reloading automatically when an agent changes the file.
@@ -23,8 +23,13 @@ Claude and ChatGPT agents work side by side:
 
 ## Run
 
-Double-click `dist\AIHub.exe`. Requirements: `claude` (Claude Code) and `codex` (Codex CLI) installed and logged in,
-and Node.js (Codex is started via its `codex.js`).
+Windows: double-click `dist\AIHub.exe`. macOS: open `dist/AI Hub.app` (or drag it to Applications; updates go to
+the copy in the AI Hub folder). Linux: run `dist/AIHub`.
+
+Requirements: `claude` (Claude Code) and `codex` (Codex CLI) installed and logged in, and the .NET 10 runtime
+(included with the SDK used to build it). On Windows Codex is started through its `codex.js`, so Node.js is needed.
+On macOS and Linux AI Hub reads your login shell's PATH at start, so `claude`, `codex` and `node` installed with
+Homebrew, npm or the Claude installer (`~/.local/bin`) are found even when the app is opened from Finder.
 
 Type a task in the composer, pick **New Claude agent** or **New GPT agent** in the "To" menu, and press Enter.
 To talk to an existing agent, choose it in the same menu or click its chip above the chat. A finished agent is
@@ -93,26 +98,27 @@ driving Studio): `POST /api/<token>/control {"server":"Roblox_Studio","hold":tru
 - max agents per chat per session (default 12)
 - max messages between any two agents (default 12), which stops two AIs from ping-ponging forever
 - Stop per agent (agent panel, or right-click its chip) and "Stop all agents". These kill only processes AI Hub
-  started, by PID (`taskkill /T /PID`).
+  started, by PID, with their child processes.
 - Claude permission mode (default `auto`: Claude Code's safety check lets normal work through, such as running
   node or Blender, and blocks risky commands. `acceptEdits` refuses every shell command that is not read-only;
-  settings that still had it were moved to `auto` once. Refused tool calls are listed in red at the end of a run) and the GPT/Codex sandbox (default `workspace-write`, using Codex's unelevated Windows
-  sandbox).
+  settings that still had it were moved to `auto` once. Refused tool calls are listed in red at the end of a run) and the GPT/Codex sandbox (default `workspace-write`, using Codex's unelevated
+  sandbox on Windows).
 
 ## Configure MCP servers
 
 Settings -> Shared MCP servers -> Add server:
 
-- **stdio**: Command (`node`, `npx`, `uvx`, a full path to an `.exe`/`.cmd`/`.js`), one argument per line,
+- **stdio**: Command (`node`, `npx`, `uvx`, a full path to a program or a `.js` file), one argument per line,
   optional `KEY=VALUE` environment lines.
 - **http**: URL of a streamable-HTTP MCP endpoint (`header:Name=Value` lines add HTTP headers).
 - **Single writer**: turn on for Roblox Studio, Blender and anything else that must see one call at a time.
 
 Example for testing: Command `node`, Arguments `<AI Hub folder>\test\echo-mcp.js`.
 
-Settings are saved in `%APPDATA%\AI-Hub\settings.json` (or `settings.json` next to the exe, if present).
-Projects and chats are in `%APPDATA%\AI-Hub\projects.json` and `%APPDATA%\AI-Hub\chats\`; logs in
-`%APPDATA%\AI-Hub\logs\<session>\` (one `.log` per agent with the raw CLI events, plus `hub.log` and `messages.log`).
+Data folder: `%APPDATA%\AI-Hub` on Windows, `~/Library/Application Support/AI-Hub` on macOS, `~/.config/AI-Hub` on
+Linux. Settings are saved in `settings.json` there (or `settings.json` next to the program, if present). Projects
+and chats are in `projects.json` and `chats/`; logs in `logs/<session>/` (one `.log` per agent with the raw CLI
+events, plus `hub.log` and `messages.log`).
 
 The agents only see the hub. Your own Claude Code MCP servers are not loaded (`--strict-mcp-config`), and your
 `~/.codex/config.toml` is not read (`--ignore-user-config`; the Codex login is still used). Nothing in your
@@ -120,23 +126,47 @@ Claude or Codex configuration is modified.
 
 ## Install
 
+Needs git and the [.NET 10 SDK](https://dotnet.microsoft.com/download).
+
+Windows:
+
 ```powershell
+winget install Microsoft.DotNet.SDK.10        # or the installer from dotnet.microsoft.com
 git clone <repository url> AI-Hub
 cd AI-Hub
 powershell -ExecutionPolicy Bypass -File build.ps1
 .\dist\AIHub.exe
 ```
 
-Needs git and the Roslyn C# compiler that ships with Visual Studio 2022 or Build Tools 2022 (no .NET SDK).
+macOS:
+
+```bash
+brew install --cask dotnet-sdk                # or the installer from dotnet.microsoft.com
+git clone <repository url> AI-Hub
+cd AI-Hub
+bash build.sh
+open "dist/AI Hub.app"
+```
+
+Linux: the same as macOS with your package manager's `dotnet-sdk-10.0`, then `./dist/AIHub`.
 
 ## Build
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File build.ps1            # -> dist\AIHub.exe
+powershell -ExecutionPolicy Bypass -File build.ps1            # Windows -> dist\AIHub.exe
 powershell -ExecutionPolicy Bypass -File build.ps1 -Out C:\somewhere\AIHub.exe
 ```
 
-Output: `dist\AIHub.exe` (a single file, not tracked by git).
+```bash
+bash build.sh                                                 # macOS -> dist/AIHub and dist/AI Hub.app; Linux -> dist/AIHub
+bash build.sh --out /somewhere/AIHub
+```
+
+The build scripts use the first `dotnet` that has a .NET 10 SDK (on PATH, or the usual install folders, including a
+per-user install in `%LOCALAPPDATA%\Microsoft\dotnet` or `~/.dotnet`). Output is one file next to the scripts, not
+tracked by git. To build for another system from this one: `dotnet publish AIHub.csproj -c Release -r osx-arm64`
+(or `osx-x64`, `linux-x64`, `win-x64`); a Mac build made on Windows still has to be signed on the Mac, so build
+there with `build.sh`.
 
 ## Updates
 
@@ -144,23 +174,28 @@ AI Hub updates itself from the git remote of the folder it was built in.
 
 - **On launch** it fetches the remote in the background. When the branch has new commits, an **Update available**
   card appears at the bottom of the sidebar (hover the button to see the changes).
-- **Update and restart** asks first (running agents are stopped), closes AI Hub, then `update.ps1` pulls
-  (`git pull --ff-only`), rebuilds into `dist\AIHub.next.exe`, swaps it in only if the build succeeded, and
-  starts AI Hub again with the same arguments. If anything fails, it says why and starts the previous version.
-- **By hand:** `powershell -ExecutionPolicy Bypass -File update.ps1` (close AI Hub first), or
-  `update.ps1 -CheckOnly` to only see what is waiting.
-- **Log:** `%APPDATA%\AI-Hub\update.log`. Turn the launch check off in Settings > Updates.
+- **Update and restart** asks first (running agents are stopped), closes AI Hub, then `update.ps1` (Windows) or
+  `update.sh` (macOS, Linux) pulls (`git pull --ff-only`), rebuilds into `dist/AIHub.next`, swaps it in only if the
+  build succeeded, and starts AI Hub again with the same arguments. If anything fails, it says why and starts the
+  previous version.
+- **By hand:** `powershell -ExecutionPolicy Bypass -File update.ps1` or `bash update.sh` (close AI Hub first);
+  `-CheckOnly` / `--check-only` only shows what is waiting.
+- **Log:** `update.log` in the data folder. Turn the launch check off in Settings > Updates.
 - Local edits to tracked files that clash with the update stop the pull; commit or stash them first.
 
 ## Layout
 
-- `src\Hub.cs`: agents, messaging, scheduling, CLI runners and output parsing, the hub MCP endpoint
-- `src\MiniHttp.cs`: a tiny HTTP server on 127.0.0.1 (random port; a random token in the URL)
-- `src\Downstream.cs`: MCP client for the shared servers (stdio and http), with the single-writer lock
-- `src\Store.cs`: projects, chats and timelines
-- `src\ui\`: WPF window, styles (`Styles.xaml`), settings and dialogs
-- `test\echo-mcp.js`: a dummy MCP server (echo, add, counter); `test\shot.ps1`: window screenshot helper
-- `src\Updater.cs`: the launch update check; `update.ps1`: pull, rebuild, restart
+- `AIHub.csproj`: the .NET 10 project (Avalonia 11)
+- `src/core/`: everything that is not UI and runs the same on every system
+  - `Hub.cs`: agents, messaging, scheduling, CLI runners and output parsing, the hub MCP endpoint
+  - `MiniHttp.cs`: a tiny HTTP server on 127.0.0.1 (random port; a random token in the URL)
+  - `Downstream.cs`: MCP client for the shared servers (stdio and http), with the single-writer lock
+  - `Store.cs`: projects, chats and timelines; `Json.cs`: the JSON reader and writer
+  - `Util.cs`: paths, processes and PATH lookup per system; `Updater.cs`: the launch update check
+- `src/app/`: the Avalonia UI: `App.axaml` (theme), `MainWindow.cs`, `SettingsWindow.cs`, `Dialogs.cs`,
+  `V.cs` (view helpers, vector icons, Markdown), `LazyList.cs` (virtualized list)
+- `build.ps1` / `build.sh`: build; `update.ps1` / `update.sh`: pull, rebuild, restart
+- `test/echo-mcp.js`: a dummy MCP server (echo, add, counter); `test/shot.ps1`: Windows screenshot helper
 
 For scripting and tests there is a local control API on the same port (token from `runtime.json` in the data
 folder): `POST /api/<token>/start {kind,name,task,files?,chat?}`, `/send {to,text,files?}`, `/stop {name?}`, `/cancel {id}` (a user message not read yet),

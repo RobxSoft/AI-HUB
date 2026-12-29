@@ -1,23 +1,30 @@
-﻿# Builds dist\AIHub.exe: a native WPF app on .NET Framework 4.8 (built into Windows 10/11).
-# Needs only the Roslyn C# compiler that ships with Visual Studio / Build Tools 2022.
+﻿# Builds dist\AIHub.exe (Windows): an Avalonia app on .NET 10, published as one file.
+# Needs the .NET 10 SDK: on PATH, in Program Files, or installed per user in %LOCALAPPDATA%\Microsoft\dotnet.
+# -Out <path> writes the exe somewhere else (update.ps1 builds dist\AIHub.next.exe and swaps it in on success).
 param([string]$Out = "")
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$csc = @(
-  "C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\Roslyn\csc.exe",
-  "C:\Program Files\Microsoft Visual Studio\2022\Professional\MSBuild\Current\Bin\Roslyn\csc.exe",
-  "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\MSBuild\Current\Bin\Roslyn\csc.exe",
-  "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\MSBuild\Current\Bin\Roslyn\csc.exe"
-) | Where-Object { Test-Path $_ } | Select-Object -First 1
-if (-not $csc) { throw "Roslyn csc.exe not found (install Visual Studio 2022 or Build Tools 2022)." }
-$ref = "C:\Program Files (x86)\Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8"
-if (-not (Test-Path $ref)) { $ref = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319" }
-$refs = 'mscorlib','System','System.Core','System.Xml','System.Xaml','WindowsBase','PresentationCore','PresentationFramework','System.Drawing','System.Windows.Forms','System.Web.Extensions' |
-  ForEach-Object { "/r:$ref\$_.dll" }
+
+# the first dotnet that has a .NET 10 SDK (a runtime-only dotnet on PATH cannot build)
+$candidates = @()
+$cmd = Get-Command dotnet -ErrorAction SilentlyContinue
+if ($cmd) { $candidates += $cmd.Source }
+$candidates += "$env:LOCALAPPDATA\Microsoft\dotnet\dotnet.exe", "$env:ProgramFiles\dotnet\dotnet.exe"
+$dotnet = $null; $seen = @()
+foreach ($c in $candidates) {
+  if (-not (Test-Path $c)) { continue }
+  $sdks = & $c --list-sdks 2>$null
+  $seen += "$c (" + (($sdks | ForEach-Object { ($_ -split ' ')[0] }) -join ', ') + ")"
+  if ($sdks | Where-Object { $_ -match '^(\d+)\.' -and [int]$Matches[1] -ge 10 }) { $dotnet = $c; break }
+}
+if (-not $dotnet) { throw "The .NET 10 SDK was not found (checked: $($seen -join '; ')). Install it from https://dotnet.microsoft.com/download or with: winget install Microsoft.DotNet.SDK.10" }
+
+$rid = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'win-arm64' } else { 'win-x64' }
 if (-not $Out) { $Out = "$root\dist\AIHub.exe" }
-New-Item -ItemType Directory -Force (Split-Path -Parent $Out) | Out-Null
-$src = Get-ChildItem "$root\src" -Recurse -Filter *.cs | ForEach-Object { $_.FullName }
-& $csc /nologo /noconfig /nostdlib+ /target:winexe /platform:anycpu /optimize+ /langversion:latest /codepage:65001 `
-  /out:"$Out" /win32manifest:"$root\src\app.manifest" /resource:"$root\src\ui\Styles.xaml,AIHub.Styles.xaml" $refs $src
+$pub = Join-Path $root "obj\publish-$rid"
+$env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'; $env:DOTNET_NOLOGO = '1'
+& $dotnet publish "$root\AIHub.csproj" -c Release -r $rid -o $pub --nologo -v quiet
 if ($LASTEXITCODE -ne 0) { throw "Build failed." }
+New-Item -ItemType Directory -Force (Split-Path -Parent $Out) | Out-Null
+Copy-Item -Force (Join-Path $pub 'AIHub.exe') $Out
 Write-Host "Built $Out"

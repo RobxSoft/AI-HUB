@@ -34,7 +34,7 @@ namespace AIHub
         public string session { get; set; }
         public List<string> cancelledFor { get; set; }
         public ChatItem() { files = new List<string>(); time = DateTime.Now.ToString("o"); }
-        [System.Web.Script.Serialization.ScriptIgnore] public DateTime When { get { DateTime t; return DateTime.TryParse(time, null, System.Globalization.DateTimeStyles.RoundtripKind, out t) ? t : DateTime.Now; } }
+        [JsonSkip] public DateTime When { get { DateTime t; return DateTime.TryParse(time, null, System.Globalization.DateTimeStyles.RoundtripKind, out t) ? t : DateTime.Now; } }
     }
 
     public class AgentRecord

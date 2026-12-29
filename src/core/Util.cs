@@ -2,19 +2,17 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Text;
-using System.Web.Script.Serialization;
 
 namespace AIHub
 {
-    /// <summary>Small JSON helpers over JavaScriptSerializer (ships with .NET Framework).</summary>
+    /// <summary>Small JSON helpers (Json.cs): objects parse to Dictionary&lt;string, object&gt;, arrays to object[].</summary>
     public static class J
     {
-        static readonly JavaScriptSerializer S = new JavaScriptSerializer { MaxJsonLength = int.MaxValue, RecursionLimit = 256 };
-
-        public static object Parse(string s) { return S.DeserializeObject(s); }
-        public static string Str(object o) { return S.Serialize(o); }
-        public static T To<T>(string s) { return S.Deserialize<T>(s); }
+        public static object Parse(string s) { return Json.Parse(s); }
+        public static string Str(object o) { return Json.Write(o); }
+        public static T To<T>(string s) { return (T)Json.Map(Json.Parse(s), typeof(T)); }
 
         public static Dictionary<string, object> D(params object[] kv)
         {
@@ -52,6 +50,42 @@ namespace AIHub
 
     public static class Util
     {
+        public static readonly bool IsWindows = OperatingSystem.IsWindows();
+        public static readonly bool IsMac = OperatingSystem.IsMacOS();
+        public static string Home { get { return Environment.GetFolderPath(Environment.SpecialFolder.UserProfile); } }
+        public static string DocumentsDir { get { return IsWindows ? Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments) : Path.Combine(Home, "Documents"); } }
+
+        /// <summary>
+        /// macOS starts apps from Finder with a bare PATH (/usr/bin:/bin...), so claude, codex, node and git are not
+        /// found. Take the PATH of the user's login shell once at startup, plus the usual install folders.
+        /// </summary>
+        public static void FixUnixPath()
+        {
+            if (IsWindows) return;
+            var parts = new List<string>((Environment.GetEnvironmentVariable("PATH") ?? "").Split(':'));
+            try
+            {
+                var shell = Environment.GetEnvironmentVariable("SHELL");
+                if (string.IsNullOrEmpty(shell) || !File.Exists(shell)) shell = IsMac ? "/bin/zsh" : "/bin/bash";
+                var psi = new ProcessStartInfo(shell) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+                psi.ArgumentList.Add("-lic"); psi.ArgumentList.Add("printf '__PATH__%s__END__' \"$PATH\"");
+                using (var p = Process.Start(psi))
+                {
+                    var outText = p.StandardOutput.ReadToEndAsync();
+                    if (p.WaitForExit(5000))
+                    {
+                        var s = outText.Result; int a = s.IndexOf("__PATH__"), b = s.IndexOf("__END__");
+                        if (a >= 0 && b > a) parts.InsertRange(0, s.Substring(a + 8, b - a - 8).Split(':'));
+                    }
+                    else { try { p.Kill(true); } catch { } }
+                }
+            }
+            catch { }
+            foreach (var d in new[] { "/opt/homebrew/bin", "/usr/local/bin", Path.Combine(Home, ".local", "bin"), Path.Combine(Home, ".npm-global", "bin"), Path.Combine(Home, ".dotnet"), "/usr/local/share/dotnet" })
+                parts.Add(d);
+            var seen = new HashSet<string>();
+            Environment.SetEnvironmentVariable("PATH", string.Join(":", parts.Where(x => x.Trim().Length > 0 && seen.Add(x))));
+        }
         /// <summary>Quote one argument following the CommandLineToArgvW rules.</summary>
         public static string Q(string a)
         {
@@ -77,11 +111,21 @@ namespace AIHub
             return sb.ToString();
         }
 
-        /// <summary>Find an executable on PATH (honours PATHEXT). Returns null if not found.</summary>
+        /// <summary>Find an executable on PATH (honours PATHEXT on Windows). Returns null if not found.</summary>
         public static string Which(string name)
         {
             if (string.IsNullOrEmpty(name)) return null;
             if (Path.IsPathRooted(name)) return File.Exists(name) ? name : null;
+            if (!IsWindows)
+            {
+                if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) name = name.Substring(0, name.Length - 4);
+                foreach (var d in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(':'))
+                {
+                    if (d.Trim().Length == 0) continue;
+                    try { var p = Path.Combine(d.Trim(), name); if (File.Exists(p)) return p; } catch { }
+                }
+                return null;
+            }
             var exts = (Environment.GetEnvironmentVariable("PATHEXT") ?? ".EXE;.CMD;.BAT").Split(';');
             var dirs = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';');
             foreach (var d in dirs)
@@ -107,7 +151,14 @@ namespace AIHub
             var resolved = Which(command) ?? command;
             var psi = new ProcessStartInfo();
             string ext = (Path.GetExtension(resolved) ?? "").ToLowerInvariant();
-            if (ext == ".js" || ext == ".mjs")
+            if (!IsWindows)
+            {
+                // Unix: no cmd.exe; .js tools go through node, the rest run directly (shebang scripts included)
+                if (ext == ".js" || ext == ".mjs") { psi.FileName = Which("node") ?? "node"; psi.ArgumentList.Add(resolved); }
+                else psi.FileName = resolved;
+                foreach (var a in args) psi.ArgumentList.Add(a ?? "");
+            }
+            else if (ext == ".js" || ext == ".mjs")
             {
                 psi.FileName = Which("node.exe") ?? @"C:\Program Files\nodejs\node.exe";
                 var all = new List<string> { resolved }; all.AddRange(args);
@@ -141,6 +192,11 @@ namespace AIHub
         public static void KillTree(int pid)
         {
             if (pid <= 0) return;
+            if (!IsWindows)
+            {
+                try { using (var p = Process.GetProcessById(pid)) { p.Kill(true); p.WaitForExit(5000); } } catch { }
+                return;
+            }
             try
             {
                 var p = Process.Start(new ProcessStartInfo("taskkill.exe", "/T /F /PID " + pid) { CreateNoWindow = true, UseShellExecute = false });
@@ -161,7 +217,8 @@ namespace AIHub
         {
             get
             {
-                var d = DataOverride ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AI-Hub");
+                var d = DataOverride ?? (IsMac ? Path.Combine(Home, "Library", "Application Support", "AI-Hub")
+                                                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AI-Hub"));
                 Directory.CreateDirectory(d);
                 return d;
             }
