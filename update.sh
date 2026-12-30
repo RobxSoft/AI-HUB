@@ -3,16 +3,19 @@
 # starts it again.
 #   ./update.sh               update now (close AI Hub first)
 #   ./update.sh --check-only  only say whether an update is waiting
-# AI Hub runs it itself with --wait-pid <its pid> --restart when you click "Update and restart"; the arguments it
-# was started with come in AIHUB_RESTART_ARGS.
+# AI Hub runs it in two steps when you click "Update and restart", so its agents keep working: --build-only (pull and
+# build dist/AIHub.next while AI Hub is open), then --swap-only --wait-pid <pid> --restart once it has closed. The
+# arguments it was started with come in AIHUB_RESTART_ARGS.
 set -uo pipefail
 root="$(cd "$(dirname "$0")" && pwd)"
-wait_pid=0; restart=0; check_only=0
+wait_pid=0; restart=0; check_only=0; build_only=0; swap_only=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --wait-pid) wait_pid="$2"; shift 2 ;;
     --restart) restart=1; shift ;;
     --check-only) check_only=1; shift ;;
+    --build-only) build_only=1; shift ;;
+    --swap-only) swap_only=1; shift ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -44,6 +47,20 @@ fail() {
   exit 1
 }
 
+if [ "$swap_only" = 1 ]; then
+  if [ "$wait_pid" -gt 0 ]; then
+    for _ in $(seq 1 120); do kill -0 "$wait_pid" 2>/dev/null || break; sleep 0.5; done
+    kill -0 "$wait_pid" 2>/dev/null && fail "AI Hub (pid $wait_pid) did not close."
+  fi
+  [ -f "$root/dist/AIHub.next" ] || fail "No built update (dist/AIHub.next)."
+  mv -f "$root/dist/AIHub.next" "$exe"
+  bash "$root/build.sh" --bundle-only >/dev/null 2>&1 || true
+  log "Swapped in the new $exe."
+  start_hub
+  exit 0
+fi
+if [ "$build_only" = 1 ]; then wait_pid=0; restart=0; fi
+
 command -v git >/dev/null 2>&1 || fail "git is not installed or not on PATH."
 [ -d "$root/.git" ] || fail "$root is not a git clone."
 branch="$(git -C "$root" rev-parse --abbrev-ref HEAD 2>&1)" || fail "git rev-parse failed: $branch"
@@ -54,12 +71,21 @@ if [ "$check_only" = 1 ]; then
   if [ "$behind" -gt 0 ]; then echo "$behind update(s) waiting on $upstream:"; git -C "$root" log --oneline 'HEAD..@{u}'; else echo "Up to date with $upstream."; fi
   exit 0
 fi
-if [ "$behind" -eq 0 ]; then log "Already up to date with $upstream."; start_hub; exit 0; fi
+if [ "$behind" -eq 0 ] && [ "$build_only" = 0 ]; then log "Already up to date with $upstream."; start_hub; exit 0; fi
 
 before="$(git -C "$root" rev-parse --short HEAD)"
-log "Pulling $behind change(s) from $upstream (at $before)."
-err="$(git -C "$root" pull --ff-only --quiet 2>&1)" || fail "git pull failed: $err"
+if [ "$behind" -gt 0 ]; then
+  log "Pulling $behind change(s) from $upstream (at $before)."
+  err="$(git -C "$root" pull --ff-only --quiet 2>&1)" || fail "git pull failed: $err"
+fi
 after="$(git -C "$root" rev-parse --short HEAD)"
+if [ "$build_only" = 1 ]; then
+  rm -f "$root/dist/AIHub.next"
+  out="$(bash "$root/build.sh" --out "$root/dist/AIHub.next" 2>&1)" || fail "The build failed: $(echo "$out" | tail -n 5)"
+  [ -f "$root/dist/AIHub.next" ] || fail "The build produced no program."
+  log "Built $before -> $after into dist/AIHub.next (AI Hub swaps it in when it restarts)."
+  exit 0
+fi
 
 if [ "$wait_pid" -gt 0 ]; then
   log "Waiting for AI Hub (pid $wait_pid) to close."

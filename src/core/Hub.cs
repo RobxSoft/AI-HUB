@@ -26,6 +26,7 @@ namespace AIHub
         public List<string> PendingImages = new List<string>();
         public int Depth, Runs, Pid;
         public Process Proc;
+        public LiveRun Live;           // the current run (detached: it survives an update restart of AI Hub)
         public bool StopRequested, RunHadError;
         public string PrevStatus = "done";   // status before a message queued it (restored if that message is cancelled)
         public bool RunForParent;      // this run serves the parent (first run, or woken by a parent message) => auto-report back
@@ -34,6 +35,13 @@ namespace AIHub
         public readonly HashSet<int> DeliveredThisRun = new HashSet<int>();
         public readonly HashSet<string> MessagedThisRun = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         public string PendingPrompt;   // first-run prompt; null => build from inbox (resume)
+        // pause of its project: ResumePending = Resume restarts it; Interrupted = its run was cut by the pause;
+        // ForParent = that run was for its parent (the result still goes back to it); CarryText = unread messages
+        // carried over a restart of AI Hub
+        public bool ResumePending, Interrupted, ForParent, PauseRequested;
+        public List<int> SendNowIds;   // "Send now": the run is being cut so these messages are read first
+        public bool StartNow;          // "Send now" on a waiting agent: it starts even when maxConcurrent agents run
+        public string CarryText;
         public LogFile Log;
         public DateTime Created = DateTime.Now;
         public string KindLabel { get { return (Kind == "claude" ? "Claude" : "GPT") + " · " + ModelLabel; } }
@@ -55,10 +63,11 @@ namespace AIHub
         public readonly ManualResetEvent Done = new ManualResetEvent(false);
     }
 
-    public class Hub
+    public partial class Hub
     {
         public Settings Cfg;
-        public readonly string Token = Guid.NewGuid().ToString("N");
+        public string Token { get; private set; }
+        int preferredPort;   // the port of the AI Hub this one replaces, when it left agents running
         public int Port { get { return http == null ? 0 : http.Port; } }
         public readonly string LogDir;
         public LogFile HubLogFile, MsgLogFile;
@@ -96,7 +105,28 @@ namespace AIHub
                 return agents.Where(a => a.ChatId == chatId).Select(a => new AgentRecord
                 {
                     name = a.Name, kind = a.Kind, parent = a.Parent, depth = a.Depth, task = a.Task, sessionId = a.SessionId,
-                    status = a.Status, runs = a.Runs, lastResult = a.LastResult, model = a.Model, effort = a.Effort }).ToList();
+                    status = a.Status, runs = a.Runs, lastResult = a.LastResult, model = a.Model, effort = a.Effort,
+                    resumePending = a.Status == "paused" && a.ResumePending,
+                    interrupted = a.Status == "paused" && a.Interrupted,
+                    forParent = a.Status == "paused" && a.ForParent,
+                    pendingPrompt = a.Status == "paused" || (Detached && a.Status == "queued") ? a.PendingPrompt : null,
+                    carry = CarryOf(a),
+                    queuedAtRestart = Detached && a.Status == "queued",
+                    livePid = Detached && a.Live != null ? a.Live.Pid : 0,   // only an update restart leaves runs going
+                    liveStart = a.Live != null ? a.Live.StartTicks : 0,
+                    liveIn = a.Live != null ? a.Live.InPath : null, liveOut = a.Live != null ? a.Live.OutPath : null, liveErr = a.Live != null ? a.Live.ErrPath : null,
+                    liveOutPos = a.Live != null ? a.Live.OutPos : 0, liveErrPos = a.Live != null ? a.Live.ErrPos : 0,
+                    liveForParent = a.Live != null && a.RunForParent }).ToList();
+        }
+
+        readonly List<Agent> reattached = new List<Agent>();   // runs left going by the previous AI Hub (followed from Start)
+
+        Msg CarryMsg(Agent a, string carry)
+        {
+            var m = new Msg { Id = nextMsgId++, From = "hub", To = a.Name, ChatId = a.ChatId, Files = new List<string>(),
+                Text = "Messages for you that came before AI Hub restarted (you had not read them yet):\n\n" + carry };
+            messages.Add(m);
+            return m;
         }
 
         void LoadAgents()
@@ -115,12 +145,47 @@ namespace AIHub
                             Runs = r.runs, LastResult = r.lastResult ?? "", Model = r.model ?? "", Effort = r.effort ?? "", ChatId = kv.Key, Folder = proj != null ? proj.folder : Cfg.workDir,
                             Status = (r.status == "running" || r.status == "queued") ? "stopped" : (r.status ?? "done")
                         };
+                        bool projPaused = proj != null && proj.paused;
+                        LiveRun live = r.livePid > 0 ? LiveRun.Attach(r.livePid, r.liveStart, r.liveIn, r.liveOut, r.liveErr, r.liveOutPos, r.liveErrPos) : null;
+                        if (live != null)
+                        {
+                            // left running by the AI Hub this one replaces: read on where it stopped
+                            a.Status = "running"; a.Live = live; a.Proc = live.Proc; a.Pid = live.Pid; a.RunForParent = r.liveForParent; a.Created = DateTime.Now;
+                            a.Log = new LogFile(Path.Combine(LogDir, a.Name + ".log"));
+                            agents.Add(a); reattached.Add(a);
+                            if (!string.IsNullOrEmpty(r.carry)) a.Inbox.Add(CarryMsg(a, r.carry));
+                            continue;
+                        }
+                        if (r.queuedAtRestart && !projPaused)
+                        {
+                            a.Status = "queued"; a.PendingPrompt = r.pendingPrompt;
+                            if (!string.IsNullOrEmpty(r.carry)) a.Inbox.Add(CarryMsg(a, r.carry));
+                            if (a.PendingPrompt != null || a.Inbox.Count > 0) { a.Log = new LogFile(Path.Combine(LogDir, a.Name + ".log")); agents.Add(a); queue.Add(a); continue; }
+                            a.Status = "done";
+                        }
+                        if (a.Status == "paused" && !projPaused) a.Status = "stopped";
+                        if (a.Status == "paused")
+                        {
+                            a.ResumePending = r.resumePending; a.Interrupted = r.interrupted; a.ForParent = r.forParent;
+                            a.PendingPrompt = r.pendingPrompt; a.CarryText = r.carry;
+                        }
+                        else if (projPaused && (r.status == "running" || r.status == "queued"))
+                        { a.Status = "paused"; a.ResumePending = true; a.Interrupted = r.status == "running"; }   // AI Hub closed while it worked
                         a.Log = new LogFile(Path.Combine(LogDir, a.Name + ".log"));
                         a.Created = DateTime.MinValue;
                         agents.Add(a);
                     }
                 }
             }
+            // run files no live run reads any more (a run killed while AI Hub quit leaves them behind)
+            try
+            {
+                var keep = new HashSet<string>(reattached.Where(x => x.Live != null).SelectMany(x => new[] { x.Live.InPath, x.Live.OutPath, x.Live.ErrPath }), StringComparer.OrdinalIgnoreCase);
+                var dir = Path.Combine(Util.AppDataDir, "run", "live");
+                if (Directory.Exists(dir))
+                    foreach (var f in Directory.GetFiles(dir)) if (!keep.Contains(Path.GetFullPath(f))) try { File.Delete(f); } catch { }
+            }
+            catch { }
         }
 
         /// <summary>Turn a path an agent gives into an absolute path inside its project folder (or as given if absolute).</summary>
@@ -203,6 +268,7 @@ namespace AIHub
                 foreach (var k in freed) leases.Remove(k);
             }
             foreach (var k in freed) { Log("Control of " + k + " released (" + owner + " run ended)"); ControlChanged(k); }
+            ReleaseClaimsOf(owner);
         }
 
         void ControlChanged(string server)
@@ -238,18 +304,41 @@ namespace AIHub
             MsgLogFile = new LogFile(Path.Combine(LogDir, "messages.log"));
             Store = new Store(Util.AppDataDir);
             Store.AgentSnapshot = Snapshot;
+            Token = Guid.NewGuid().ToString("N");
+            Environment.SetEnvironmentVariable("MCP_TOOL_TIMEOUT", "1900000");   // inherited by every agent CLI
+            Environment.SetEnvironmentVariable("MCP_TIMEOUT", "60000");
             Store.Load(Cfg.workDir);
+            if (Store.LoadedAgents.Values.Any(l => l.Any(r => r.livePid > 0)))
+            {
+                // agents were left running by the AI Hub this one replaces: keep its token and port so their hub URL works
+                try
+                {
+                    var rt = J.Obj(J.Parse(File.ReadAllText(Path.Combine(Util.AppDataDir, "runtime.json"))));
+                    var t = J.S_(rt, "token"); if (!string.IsNullOrEmpty(t)) Token = t;
+                    object po; if (rt.TryGetValue("port", out po)) preferredPort = Convert.ToInt32(po);
+                }
+                catch { }
+            }
             LoadAgents();
         }
 
         public void Start()
         {
             http = new MiniHttp(Handle);
-            http.Start(Cfg.port);
+            if (preferredPort > 0) { try { http.Start(preferredPort); } catch { http = new MiniHttp(Handle); http.Start(Cfg.port); } }
+            else http.Start(Cfg.port);
             Log("Hub MCP server listening on http://127.0.0.1:" + Port + "/mcp/<token>/<agent>");
             File.WriteAllText(Path.Combine(Util.AppDataDir, "runtime.json"),
                 J.Str(J.D("port", Port, "token", Token, "pid", Process.GetCurrentProcess().Id, "logDir", LogDir)));
             StartDownstreams();
+            foreach (var a in reattached)
+            {
+                Log("Reattached to " + a.Name + " (pid " + a.Pid + (a.Live.Proc == null ? ", ended meanwhile" : "") + ")");
+                Out(a, "AI Hub restarted; this run kept going" + (a.Live.Proc == null ? " and ended meanwhile" : ""), "info");
+                FollowRun(a, a.Live);
+            }
+            reattached.Clear();
+            if (queue.Count > 0) Pump();
         }
 
         public void Log(string s)
@@ -277,6 +366,7 @@ namespace AIHub
             Cfg = s;
             var old = downstreams;
             foreach (var d in old) d.Stop();
+            StopFileWorkers();
             StartDownstreams();
             Log("Settings applied. Downstream servers restarted (" + downstreams.Count + "). Running agents keep their old tool list until their next run.");
             Pump();
@@ -378,6 +468,7 @@ namespace AIHub
                 ProjectBriefLine(a.Folder) +
                 "- Shared tools from other MCP servers are on the hub too, named <server>__<tool>.\n" +
                 "- Single-writer servers (Roblox Studio, Blender): one agent at a time has the hand. Using one of their tools takes it if nobody holds it; if someone does, you are told who: ask them, or wait. control_status shows holders; release_control(server, give_to?) gives it back or hands it over. It is released when your run ends.\n" +
+                "- Blender's background tools (names ending in _for_cli) do not need the hand: every agent can build its own .blend in parallel. claim_file the files you build; to use a file another agent builds, wait_file(path) until it is released, or ask them to share it. release_file(path, give_to?, note?) when a file is done.\n" +
                 "Rules: when another agent asks you something, answer it with send_message to that agent. Keep messages short and concrete. Do not chat back and forth without need (there is a message limit). When your task is done, give your final answer as plain text.";
         }
 
@@ -455,6 +546,38 @@ namespace AIHub
             return res;
         }
 
+        /// <summary>"Send now": the agents that have not read this message yet stop their current run and start again at
+        /// once with it (and a note that their previous step was cut). Agents waiting for a free slot move to the front.
+        /// Returns the agents it applies to.</summary>
+        public List<string> SendNow(ChatItem it, out string error)
+        {
+            error = null;
+            var done = new List<string>();
+            if (it == null || it.msgs == null || it.session != SessionTag) { error = "This message was already read."; return done; }
+            var kill = new List<Agent>(); var bumped = new List<Agent>();
+            lock (L)
+            {
+                foreach (var a in agents)
+                {
+                    if (!a.Inbox.Any(m => it.msgs.Contains(m.Id))) continue;
+                    if (a.Status == "paused") { error = a.Name + "'s project is paused: resume it first."; continue; }
+                    done.Add(a.Name);
+                    if (a.Proc != null && a.Status == "running")
+                    {
+                        if (a.SendNowIds == null) a.SendNowIds = new List<int>();
+                        a.SendNowIds.AddRange(it.msgs);
+                        a.ForParent = a.ForParent || a.RunForParent;
+                        kill.Add(a);
+                    }
+                    else if (queue.Remove(a)) { queue.Insert(0, a); a.StartNow = true; bumped.Add(a); }
+                }
+            }
+            foreach (var a in kill) { Log("Send now: interrupting " + a.Name + " (pid " + a.Pid + ")"); Out(a, "Interrupted by the user to read a new message now.", "info"); Util.KillTree(a.Pid); }
+            foreach (var a in bumped) { Log("Send now: starting " + a.Name + " now (even over the limit of " + Cfg.maxConcurrent + " running)"); Changed(a); }
+            if (bumped.Count > 0) Pump();
+            return done;
+        }
+
         /// <summary>Takes the item's unread messages back out of the inboxes. Returns the agents they were cancelled for.</summary>
         public List<string> CancelItem(ChatItem it, out string error)
         {
@@ -510,7 +633,99 @@ namespace AIHub
             PostMessage("user", a.Name, text, 0, false, files, a.ChatId, out error);
         }
 
-        public void Stop(string name)
+        // ---------------------------------------------------------------- pausing a whole project
+        // Pause: every agent of the project stops now (its CLI session is kept) and nothing of the project starts
+        // until Resume, even across a restart of AI Hub (the pause is saved). Resume restarts the agents that were
+        // working or had messages waiting, each told that it was paused and to check what it was in the middle of.
+        bool IsPaused(string chatId)
+        {
+            var p = Store.ProjectOfChat(chatId);
+            return p != null && p.paused;
+        }
+
+        public bool IsProjectPaused(string projectId)
+        {
+            lock (Store.L) { var p = Store.Projects.FirstOrDefault(x => x.id == projectId); return p != null && p.paused; }
+        }
+
+        string CarryOf(Agent a)
+        {
+            var parts = new List<string>();
+            if (!string.IsNullOrEmpty(a.CarryText)) parts.Add(a.CarryText);
+            if (a.Inbox.Count > 0) parts.Add(FormatMsgs(a.Inbox));
+            return parts.Count == 0 ? null : string.Join("\n\n", parts);
+        }
+
+        /// <summary>Pauses every agent of the project. Returns how many were working or waiting.</summary>
+        public int PauseProject(string projectId)
+        {
+            Project proj; lock (Store.L) proj = Store.Projects.FirstOrDefault(p => p.id == projectId);
+            if (proj == null) return 0;
+            Store.SetPaused(projectId, true);
+            var chats = new HashSet<string>(proj.chats.Select(c => c.id));
+            var kill = new List<Agent>(); var held = new List<Agent>();
+            lock (L)
+            {
+                foreach (var a in agents.Where(x => chats.Contains(x.ChatId)))
+                {
+                    bool working = a.Status == "running" || a.Status == "queued" || a.Inbox.Count > 0 || a.PendingPrompt != null;
+                    if (!working) continue;
+                    queue.Remove(a);
+                    a.ResumePending = true;
+                    if (a.Proc != null) { a.PauseRequested = true; a.Interrupted = true; a.ForParent = a.ForParent || a.RunForParent; kill.Add(a); }
+                    a.Status = "paused";
+                    held.Add(a);
+                }
+            }
+            foreach (var a in kill) { Log("Pausing " + a.Name + " (pid " + a.Pid + ")"); Out(a, "Paused by the user: run stopped, it continues on Resume.", "info"); Util.KillTree(a.Pid); }
+            foreach (var a in held) { ReleaseAllOf(a.Name); Changed(a); }
+            foreach (var c in chats) { AddItem(c, "status", "hub", null, "Project paused" + (held.Count > 0 ? ": " + held.Count + " agent" + (held.Count == 1 ? "" : "s") + " will continue on Resume" : "")); Store.MarkDirty(c); }
+            Log("Project " + proj.name + " paused (" + held.Count + " agents held)");
+            try { Store.Flush(); } catch { }
+            return held.Count;
+        }
+
+        /// <summary>Resumes the project's paused agents. Returns how many were restarted.</summary>
+        public int ResumeProject(string projectId)
+        {
+            Project proj; lock (Store.L) proj = Store.Projects.FirstOrDefault(p => p.id == projectId);
+            if (proj == null) return 0;
+            Store.SetPaused(projectId, false);
+            var chats = new HashSet<string>(proj.chats.Select(c => c.id));
+            var restarted = new List<Agent>(); var released = new List<Agent>();
+            lock (L)
+            {
+                foreach (var a in agents.Where(x => chats.Contains(x.ChatId) && x.Status == "paused"))
+                {
+                    if (!a.ResumePending) { a.Status = "done"; released.Add(a); continue; }
+                    if (a.PendingPrompt == null)
+                    {
+                        var text = "The user paused this project (for example to turn the computer off) and has now resumed it." +
+                            (a.Interrupted ? " Your previous run was stopped in the middle of its work: first check the state of whatever you were changing (files, Blender, Studio), then" : "") +
+                            (a.Interrupted ? " continue" : " Continue") + " your task where you left off." +
+                            (!string.IsNullOrEmpty(a.CarryText) ? "\n\nMessages for you that you had not read yet when the project was paused or that came while it was paused:\n\n" + a.CarryText : "");
+                        var m = new Msg { Id = nextMsgId++, From = "hub", To = a.Name, Text = text, ChatId = a.ChatId, Files = new List<string>() };
+                        messages.Add(m);
+                        a.Inbox.Insert(0, m);
+                    }
+                    else if (!string.IsNullOrEmpty(a.CarryText))
+                        a.PendingPrompt += "\n\nMessages for you that came while the project was paused:\n\n" + a.CarryText;
+                    a.CarryText = null; a.ResumePending = false; a.Interrupted = false;
+                    a.StopRequested = false; a.Status = "queued";
+                    if (!queue.Contains(a)) queue.Add(a);
+                    restarted.Add(a);
+                }
+            }
+            foreach (var a in released.Concat(restarted)) { Changed(a); Store.MarkDirty(a.ChatId); }
+            foreach (var c in chats) AddItem(c, "status", "hub", null, "Project resumed" + (restarted.Count > 0 ? ": " + string.Join(", ", restarted.Select(a => a.Name)) + " continue" + (restarted.Count == 1 ? "s" : "") : ""));
+            Log("Project " + proj.name + " resumed (" + restarted.Count + " agents restarted)");
+            Pump();
+            return restarted.Count;
+        }
+
+        public void Stop(string name) { Stop(name, false); }
+
+        void Stop(string name, bool keepPause)
         {
             Agent a = Find(name); if (a == null) return;
             int pid = 0;
@@ -520,6 +735,7 @@ namespace AIHub
                 queue.Remove(a);
                 if (a.Proc != null) pid = a.Pid;
                 else if (a.Active) a.Status = "stopped";
+                if (a.Status == "paused" && !keepPause) { a.Status = "stopped"; a.ResumePending = false; a.CarryText = null; }
             }
             if (pid > 0) { Log("Stopping " + a.Name + " (pid " + pid + ")"); Util.KillTree(pid); }
             ReleaseAllOf(a.Name);
@@ -533,8 +749,9 @@ namespace AIHub
 
         public void Shutdown()
         {
-            StopAll();
+            if (!Detached) foreach (var a in Agents) Stop(a.Name, true);   // agents of a paused project stay paused for the next launch
             try { Store.Flush(); } catch { }
+            StopFileWorkers();
             foreach (var d in downstreams) d.Stop();
             if (http != null) http.Stop();
         }
@@ -626,13 +843,21 @@ namespace AIHub
         {
             while (true)
             {
-                Agent next = null; string prompt = null; List<int> delivered = null;
+                Agent next = null; string prompt = null; List<int> delivered = null; Agent held = null;
                 lock (L)
                 {
+                    if (queue.Count == 0) return;
                     int running = agents.Count(a => a.Status == "running");
-                    if (running >= Cfg.maxConcurrent || queue.Count == 0) return;
-                    next = queue[0]; queue.RemoveAt(0);
-                    if (next.PendingPrompt != null) { prompt = next.PendingPrompt; next.PendingPrompt = null; next.DeliveredThisRun.Clear(); next.RunForParent = true; }
+                    next = running < Cfg.maxConcurrent ? queue[0] : queue.FirstOrDefault(a => a.StartNow);
+                    if (next == null) return;
+                    queue.Remove(next); next.StartNow = false;
+                    if (IsPaused(next.ChatId))
+                    {
+                        // its project is paused: it waits (with its messages) until the user resumes the project
+                        next.ResumePending = true; next.Status = "paused"; held = next;
+                    }
+                    // the count and the start in one lock: two Pumps at once must not both see a free slot
+                    else if (next.PendingPrompt != null) { prompt = next.PendingPrompt; next.PendingPrompt = null; next.DeliveredThisRun.Clear(); next.RunForParent = true; }
                     else
                     {
                         if (next.Inbox.Count == 0) { if (next.Status == "queued") next.Status = "done"; continue; }
@@ -640,13 +865,15 @@ namespace AIHub
                         delivered = list.Select(m => m.Id).ToList();
                         next.DeliveredThisRun.Clear();
                         foreach (var m in list) { next.DeliveredThisRun.Add(m.Id); next.PendingImages.AddRange(m.Files.Where(IsImage)); }
-                        next.RunForParent = list.Any(m => m.From == next.Parent);
+                        next.RunForParent = list.Any(m => m.From == next.Parent) || next.ForParent;
+                        next.ForParent = false;
                         prompt = "[AI Hub] New messages for you:\n\n" + FormatMsgs(list) +
                                  "\n\nHandle them. If a sender is waiting for a reply, answer with send_message to that sender. Then finish with a short final answer.";
                         if (next.SessionId == null) prompt = Preamble(next) + "\n\nYour original task was:\n" + next.Task + "\n\n" + prompt;
                     }
-                    next.Status = "running";
+                    if (held == null) next.Status = "running";
                 }
+                if (held != null) { Out(held, "Waiting: the project is paused.", "info"); Changed(held); continue; }
                 if (delivered != null) { var h = MessagesRead; if (h != null) h(delivered); }
                 StartRun(next, prompt);
             }
@@ -723,29 +950,24 @@ namespace AIHub
                 args.Add("-");
             }
 
-            Process p;
+            LiveRun live;
             try
             {
                 var psi = Util.MakeStart(exe, args);
                 psi.WorkingDirectory = folder;
-                psi.EnvironmentVariables["MCP_TOOL_TIMEOUT"] = "1900000";
-                psi.EnvironmentVariables["MCP_TIMEOUT"] = "60000";
-                p = new Process { StartInfo = psi };
-                p.OutputDataReceived += (s, e) => { if (e.Data != null) OnLine(a, e.Data); };
-                p.ErrorDataReceived += (s, e) => { if (e.Data != null && e.Data.Trim().Length > 0) { a.Log.Write("[stderr] " + e.Data); Out(a, e.Data, "dim"); } };
-                p.Start();
-                lock (L) { a.Proc = p; a.Pid = p.Id; }
-                a.Log.Write("=== run " + a.Runs + " pid " + p.Id + ": " + psi.FileName + " " + psi.Arguments);
+                // the run is detached from AI Hub (it survives an update restart): prompt and output go through files
+                var runDir = Path.Combine(Util.AppDataDir, "run", "live");
+                Directory.CreateDirectory(runDir);
+                live = LiveRun.Start(psi, prompt, Path.Combine(runDir, a.Name + "-" + DateTime.Now.ToString("yyyyMMddHHmmss") + "-" + a.Runs));
+                bool pausedMeanwhile;
+                lock (L) { a.Live = live; a.Proc = live.Proc; a.Pid = live.Pid; pausedMeanwhile = a.Status == "paused"; if (pausedMeanwhile) { a.PauseRequested = true; a.Interrupted = true; } }
+                a.Log.Write("=== run " + a.Runs + " pid " + live.Pid + ": " + psi.FileName + " " + psi.Arguments);
                 a.Log.Write("=== prompt:\n" + prompt);
-                Log("Run " + a.Runs + " of " + a.Name + " started, pid " + p.Id + (resume ? " (resume " + a.SessionId + ")" : ""));
-                Out(a, (resume ? "Resumed" : "Started") + " run " + a.Runs + " (pid " + p.Id + ")" + (resume ? "" : ""), "info");
+                Log("Run " + a.Runs + " of " + a.Name + " started, pid " + live.Pid + (resume ? " (resume " + a.SessionId + ")" : ""));
+                Out(a, (resume ? "Resumed" : "Started") + " run " + a.Runs + " (pid " + live.Pid + ")", "info");
                 if (resume) Out(a, prompt, "user");
-                p.BeginOutputReadLine();
-                p.BeginErrorReadLine();
-                var bytes = new UTF8Encoding(false).GetBytes(prompt);
-                p.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
-                p.StandardInput.BaseStream.Flush();
-                p.StandardInput.Close();
+                FollowRun(a, live);
+                if (pausedMeanwhile) Util.KillTree(live.Pid);   // the project was paused while this run was starting
             }
             catch (Exception ex)
             {
@@ -758,12 +980,28 @@ namespace AIHub
                 return;
             }
             Changed(a);
-            new Thread(() =>
-            {
-                int code = -1;
-                try { p.WaitForExit(); code = p.ExitCode; } catch { }
-                OnRunEnded(a, code);
-            }) { IsBackground = true, Name = "wait-" + a.Name }.Start();
+        }
+
+        void FollowRun(Agent a, LiveRun live)
+        {
+            live.Follow(line => OnLine(a, line),
+                line => { if (line.Trim().Length > 0) { a.Log.Write("[stderr] " + line); Out(a, line, "dim"); } },
+                code => { OnRunEnded(a, code); live.DeleteFiles(); });
+        }
+
+        // ---------------------------------------------------------------- restart without stopping the agents
+        // An update restart: stop reading the runs (they keep going), save where each one was read up to, and close.
+        // The next AI Hub takes the same port and token (the agents' hub URL stays valid) and reads on.
+        public bool Detached { get; private set; }
+
+        public void DetachForRestart()
+        {
+            List<Agent> live;
+            lock (L) { Detached = true; live = agents.Where(x => x.Live != null).ToList(); }
+            foreach (var a in live) a.Live.Detach();
+            foreach (var c in agents.Select(x => x.ChatId).Distinct().ToList()) Store.MarkDirty(c);
+            try { Store.Flush(); } catch { }
+            Log("Detached from " + live.Count + " running agent(s) for a restart");
         }
 
         void OnRunEnded(Agent a, int exitCode)
@@ -771,8 +1009,21 @@ namespace AIHub
             bool notifyParent = false; string parent = null; string result;
             lock (L)
             {
-                a.Proc = null; a.Pid = 0;
-                if (a.StopRequested) a.Status = "stopped";
+                a.Proc = null; a.Pid = 0; a.Live = null;
+                bool paused = a.PauseRequested; a.PauseRequested = false;
+                var sendNow = a.SendNowIds; a.SendNowIds = null;
+                if (sendNow != null && !paused && !a.StopRequested)
+                {
+                    // put the user's messages first, behind a note saying the run was cut for them
+                    var first = a.Inbox.Where(m => sendNow.Contains(m.Id)).ToList();
+                    foreach (var m in first) a.Inbox.Remove(m);
+                    var note = new Msg { Id = nextMsgId++, From = "hub", To = a.Name, ChatId = a.ChatId, Files = new List<string>(),
+                        Text = "The user stopped your previous run in the middle of its work to send you the message below right away. First check the state of whatever you were changing (files, Blender, Studio), then take the message into account and continue your task." };
+                    messages.Add(note);
+                    a.Inbox.InsertRange(0, new[] { note }.Concat(first));
+                }
+                if (paused) a.Status = "paused";
+                else if (a.StopRequested) a.Status = "stopped";
                 else if (a.RunHadError || (exitCode != 0 && string.IsNullOrEmpty(a.LastResult))) a.Status = "error";
                 else a.Status = "done";
                 result = string.IsNullOrEmpty(a.LastResult) ? "(no final text" + (a.LastError != "" ? "; error: " + a.LastError : "") + ")" : a.LastResult;
@@ -785,17 +1036,17 @@ namespace AIHub
                 bool parentWaiting = agentWaiters.Any(x => x.Target == a.Name && x.Waiter == a.Parent);
                 foreach (var w in agentWaiters.Where(x => x.Target == a.Name).ToList()) { agentWaiters.Remove(w); w.Done.Set(); }
 
-                if (!a.StopRequested && a.RunForParent && a.Parent != "user" && !a.MessagedThisRun.Contains(a.Parent) && !parentWaiting)
+                if (!paused && !a.StopRequested && a.RunForParent && a.Parent != "user" && !a.MessagedThisRun.Contains(a.Parent) && !parentWaiting)
                 { notifyParent = true; parent = a.Parent; }
 
-                if (!a.StopRequested && a.Inbox.Count > 0 && !queue.Contains(a)) { a.PrevStatus = a.Status; a.Status = "queued"; queue.Add(a); }
+                if (!paused && !a.StopRequested && a.Inbox.Count > 0 && !queue.Contains(a)) { a.PrevStatus = a.Status; a.Status = "queued"; if (sendNow != null) { queue.Insert(0, a); a.StartNow = true; } else queue.Add(a); }
             }
             ReleaseAllOf(a.Name);
             a.Log.Write("=== run ended, exit code " + exitCode + ", status " + a.Status);
             Log(a.Name + " run " + a.Runs + " ended (exit " + exitCode + ", " + a.Status + ")");
             Out(a, "Run ended: " + a.Status + " (exit code " + exitCode + ")", a.Status == "error" ? "err" : "info");
             if (a.Status == "error") AddItem(a.ChatId, "error", a.Name, null, string.IsNullOrEmpty(a.LastError) ? "Run failed (exit code " + exitCode + "). See the agent panel for details." : a.LastError);
-            else AddItem(a.ChatId, "status", a.Name, null, a.Status == "stopped" ? "stopped" : "finished");
+            else AddItem(a.ChatId, "status", a.Name, null, a.Status == "stopped" ? "stopped" : a.Status == "paused" ? "paused" : a.Status == "queued" && a.Inbox.Any(m => m.From == "hub" && m.Text.StartsWith("The user stopped your previous run")) ? "interrupted to read your message now" : "finished");
             Store.MarkDirty(a.ChatId);
             Changed(a);
             if (notifyParent)
@@ -1109,6 +1360,7 @@ namespace AIHub
                 Tool("wait_for_agent", "Wait until an agent finishes its current run and return its final output.",
                     Schema("name", "string", "Agent name", true, "timeout_s", "integer", "Seconds to wait (default 600, max 1800)", false)),
             };
+            list.AddRange(FileTools());
             foreach (var d in downstreams)
             {
                 d.Ready.WaitOne(20000);
@@ -1116,7 +1368,8 @@ namespace AIHub
                 {
                     var copy = new Dictionary<string, object>(t);
                     copy["name"] = SafeToolName(d.Cfg.name, J.S_(t, "name"));
-                    copy["description"] = "[" + d.Cfg.name + (d.Cfg.singleWriter ? ", one agent at a time: the first to use it takes the hand (see control_status)" : ", shared") + "] " + (J.S_(t, "description") ?? "");
+                    bool bg = d.Cfg.singleWriter && IsFileTool(t);
+                    copy["description"] = "[" + d.Cfg.name + (bg ? ", background: runs in parallel with other agents, no hand needed (claim_file the files you build)" : d.Cfg.singleWriter ? ", one agent at a time: the first to use it takes the hand (see control_status)" : ", shared") + "] " + (J.S_(t, "description") ?? "");
                     if (J.Get(copy, "inputSchema") == null) copy["inputSchema"] = J.D("type", "object");
                     list.Add(copy);
                 }
@@ -1260,11 +1513,18 @@ namespace AIHub
                         return Text("Shared " + path + " with the user (live preview in the chat).");
                     }
             }
+            if (FileToolNames.Contains(name)) return FileToolCall(name, me, a);
             foreach (var d in downstreams)
             {
                 foreach (var t in d.Tools)
                 {
                     if (SafeToolName(d.Cfg.name, J.S_(t, "name")) != name) continue;
+                    if (d.Cfg.singleWriter && IsFileTool(t))
+                    {
+                        var fr = CallFileTool(d, J.S_(t, "name"), a, me);
+                        Log(caller + " <- " + d.Cfg.name + "." + J.S_(t, "name") + " (background): " + Util.Trunc(ContentText(J.Get(fr, "content")), 200));
+                        return fr;
+                    }
                     if (d.Cfg.singleWriter)
                     {
                         var refused = TryTake(d.Cfg.name, me.Name, true);
@@ -1335,6 +1595,17 @@ namespace AIHub
                         if (error == null) { Log("Control API: " + d.Cfg.name + (hold ? " held by user" : " freed")); ControlChanged(d.Cfg.name); }
                         return HttpResp.Json(J.Str(J.D("ok", error == null, "error", error, "control", ControlReport())));
                     }
+                case "pause":
+                case "resume":
+                    {
+                        // {project: id or name}
+                        var key = J.S_(b, "project") ?? "";
+                        Project pr; lock (Store.L) pr = Store.Projects.FirstOrDefault(p => p.id == key) ?? Store.Projects.FirstOrDefault(p => string.Equals(p.name, key, StringComparison.OrdinalIgnoreCase));
+                        if (pr == null) return HttpResp.Json(J.Str(J.D("ok", false, "error", "No project " + key)));
+                        int n = op == "pause" ? PauseProject(pr.id) : ResumeProject(pr.id);
+                        var h = UiCommand; if (h != null) h("refresh", pr.id);
+                        return HttpResp.Json(J.Str(J.D("ok", true, "agents", n)));
+                    }
                 case "stop":
                     if (J.S_(b, "name") == null) StopAll(); else Stop(J.S_(b, "name"));
                     return HttpResp.Json(J.Str(J.D("ok", true)));
@@ -1343,7 +1614,7 @@ namespace AIHub
                         object[] ag; lock (L) ag = Agents.Select(x => (object)J.D("name", x.Name, "chat", x.ChatId, "kind", x.Kind, "model", x.Model, "effort", x.Effort, "status", x.Status, "parent", x.Parent, "depth", x.Depth, "runs", x.Runs, "session", x.SessionId, "lastResult", x.LastResult, "inbox", x.Inbox.Select(m => (object)m.Id).ToArray())).ToArray();
                         var ms = Messages.Select(x => (object)J.D("id", x.Id, "from", x.From, "to", x.To, "text", x.Text, "ask", x.ExpectsReply, "note", x.Note)).ToArray();
                         var ds = downstreams.Select(x => (object)J.D("name", x.Cfg.name, "status", x.Status)).ToArray();
-                        var pj = Store.Projects.Select(p => (object)J.D("id", p.id, "name", p.name, "folder", p.folder, "chats", p.chats.Select(c => (object)J.D("id", c.id, "name", c.name)).ToArray())).ToArray();
+                        var pj = Store.Projects.Select(p => (object)J.D("id", p.id, "name", p.name, "folder", p.folder, "paused", p.paused, "chats", p.chats.Select(c => (object)J.D("id", c.id, "name", c.name)).ToArray())).ToArray();
                         return HttpResp.Json(J.Str(J.D("projects", pj, "agents", ag, "messages", ms, "servers", ds, "control", ControlReport(), "logDir", LogDir)));
                     }
             }

@@ -36,6 +36,9 @@ namespace AIHub
         readonly TextBlock hubLine = new TextBlock();
         // center
         readonly TextBlock chatTitle = new TextBlock(), chatSub = new TextBlock();
+        Button pauseBtn; Border pausedPill;
+        readonly Panel mediaLayer = new Panel();
+        MediaViewer viewer;
         readonly WrapPanel chips = new WrapPanel();
         // the chat: a virtualized list of TimelineRow, so only the messages on screen are built and laid out
         readonly LazyList timeline = new LazyList(new Thickness(28, 18, 28, 8), 880);
@@ -79,6 +82,8 @@ namespace AIHub
         // bookkeeping for grouping consecutive agent items
         string lastAgentInTimeline; DateTime lastAgentTime;
         readonly Dictionary<string, TextBlock> chatBadges = new Dictionary<string, TextBlock>();
+        // what each chat in the sidebar shows: working (pulsing), a new message for you, or done (cleared when you look)
+        readonly HashSet<string> chatUnread = new HashSet<string>(), chatDone = new HashSet<string>(), chatWorking = new HashSet<string>();
         bool closeConfirmed;
 
         static readonly StringComparison PathCmp = Util.IsWindows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
@@ -106,15 +111,35 @@ namespace AIHub
             Grid.SetColumn(split, 2); root.Children.Add(split);
             var right = BuildRight(); Grid.SetColumn(right, 3); root.Children.Add(right);
             var status = BuildStatus(); Grid.SetRow(status, 1); Grid.SetColumnSpan(status, 4); root.Children.Add(status);
-            Content = root;
+            // layers over the whole window: the drop target while files are dragged in, and the media viewer
+            var shell = new Panel();
+            shell.Children.Add(root);
+            shell.Children.Add(BuildDropOverlay());
+            shell.Children.Add(mediaLayer);
+            Content = shell;
+            viewer = new MediaViewer(mediaLayer, this);
+            Activated += (s, e) => { if (chatId != null && (chatUnread.Remove(chatId) | chatDone.Remove(chatId))) UpdateBadges(); };
+            AddHandler(KeyDownEvent, (s, e) => { if (viewer.HandleKey(e)) e.Handled = true; }, RoutingStrategies.Tunnel, true);
 
             // files dropped anywhere on the window are attached to the next message
             DragDrop.SetAllowDrop(this, true);
-            EventHandler<DragEventArgs> over = (s, e) => { if (e.Data.Contains(DataFormats.Files)) { e.DragEffects = DragDropEffects.Copy; e.Handled = true; } };
+            EventHandler<DragEventArgs> over = (s, e) =>
+            {
+                if (!e.Data.Contains(DataFormats.Files)) return;
+                e.DragEffects = DragDropEffects.Copy; e.Handled = true;
+                if (!dropOverlay.IsVisible || e.RoutedEvent == DragDrop.DragEnterEvent) ShowDropOverlay(e.Data.GetFiles());
+            };
             AddHandler(DragDrop.DragEnterEvent, over, RoutingStrategies.Bubble, true);
             AddHandler(DragDrop.DragOverEvent, over, RoutingStrategies.Bubble, true);
+            // DragLeave also fires when the pointer moves from one control to another: only leaving the window counts
+            AddHandler(DragDrop.DragLeaveEvent, (s, e) =>
+            {
+                var p = e.GetPosition(this);
+                if (p.X <= 1 || p.Y <= 1 || p.X >= Bounds.Width - 1 || p.Y >= Bounds.Height - 1) HideDropOverlay();
+            }, RoutingStrategies.Bubble, true);
             AddHandler(DragDrop.DropEvent, (s, e) =>
             {
+                HideDropOverlay();
                 var files = e.Data.GetFiles();
                 if (files == null) return;
                 e.Handled = true;
@@ -141,6 +166,10 @@ namespace AIHub
                 else if (op == "chat") { focusAgent = null; OpenChat(arg); }
                 else if (op == "scroll") { double y; if (arg == "end") timeline.ScrollToEndLater(); else if (double.TryParse(arg, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out y)) timeline.ScrollToFraction(y); }
                 else if (op == "update-check") { CheckForUpdates(arg != "loud"); }
+                else if (op == "refresh") { RebuildSidebar(); RefreshHeader(); }
+                else if (op == "media") { if (arg != null) viewer.Open(arg, ChatMedia()); }
+                else if (op == "media-key") { Key k; if (Enum.TryParse(arg, out k)) viewer.HandleKey(new KeyEventArgs { Key = k }); }
+                else if (op == "restart") { RestartKeepingAgents(); }
             });
             fsDebounce.Tick += (s, e) => { fsDebounce.Stop(); OnFilesChanged(); };
             var tick = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) }; tick.Tick += (s, e) => UpdateStatus(); tick.Start();
@@ -158,7 +187,11 @@ namespace AIHub
             {
                 if (updating || closeConfirmed || !hub.Agents.Any(a => a.Active)) return;
                 e.Cancel = true;
-                if (await Dialogs.Confirm(this, "Agents are still running. Stop them and quit?")) { closeConfirmed = true; Close(); }
+                // pausing keeps their work for the next launch (turning the computer off); stopping ends it
+                int pick = await Dialogs.Choose(this, "Agents are still working. Pause them so they continue when you open AI Hub again, or stop them?", "Cancel", "Stop and quit", "Pause and quit");
+                if (pick <= 0) return;
+                if (pick == 2) foreach (var p in hub.Store.Projects.ToList()) if (p.chats.Any(c => hub.AgentsOf(c.id).Any(a => a.Active))) hub.PauseProject(p.id);
+                closeConfirmed = true; Close();
             };
         }
 
@@ -167,6 +200,71 @@ namespace AIHub
 
         // A click on a row that landed on one of its buttons belongs to the button.
         static bool OnButton(RoutedEventArgs e) { var v = e.Source as Visual; return v != null && v.FindAncestorOfType<Button>(true) != null; }
+
+        // Restart without stopping the agents: let go of their runs, start a new AI Hub that waits for this one to close,
+        // then close. The new one takes the same port and token and reads the runs on.
+        void RestartKeepingAgents()
+        {
+            if (updating) return;
+            updating = true;
+            hub.DetachForRestart();
+            try { Program.Relaunch(); } catch (Exception ex) { hub.Log("Could not restart: " + ex.Message); }
+            Close();
+        }
+
+        // =================================================================== drop target
+        // While files are dragged over the window: the whole window dims and says what will happen on release.
+        readonly Border dropOverlay = new Border { IsVisible = false, IsHitTestVisible = false, Opacity = 0 };
+        readonly TextBlock dropTitle = new TextBlock(), dropSub = new TextBlock(), dropNames = new TextBlock();
+        DispatcherTimer dropHide;
+
+        Control BuildDropOverlay()
+        {
+            dropOverlay.Background = new SolidColorBrush(Color.FromArgb(0xD8, 0x0D, 0x0F, 0x14));
+            dropOverlay.Transitions = new Avalonia.Animation.Transitions { new Avalonia.Animation.DoubleTransition { Property = OpacityProperty, Duration = TimeSpan.FromMilliseconds(140) } };
+            var frame = new Grid { Margin = new Thickness(18) };
+            frame.Children.Add(new Avalonia.Controls.Shapes.Rectangle
+            {
+                Stroke = V.B("AccentBrush"), StrokeThickness = 2, StrokeDashArray = new Avalonia.Collections.AvaloniaList<double> { 6, 4 },
+                RadiusX = 18, RadiusY = 18, Opacity = 0.8
+            });
+            var mid = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            var ic = new Border { Width = 72, Height = 72, CornerRadius = new CornerRadius(36), Background = V.B("AccentSoftBrush"), HorizontalAlignment = HorizontalAlignment.Center, Child = V.Icon("attach", 30, "AccentBrush") };
+            ic.Child.HorizontalAlignment = HorizontalAlignment.Center; ic.Child.VerticalAlignment = VerticalAlignment.Center;
+            mid.Children.Add(ic);
+            dropTitle.FontFamily = V.F("DisplayFont"); dropTitle.FontSize = 24; dropTitle.FontWeight = FontWeight.SemiBold; dropTitle.Foreground = V.B("TextBrush");
+            dropTitle.HorizontalAlignment = HorizontalAlignment.Center; dropTitle.Margin = new Thickness(0, 18, 0, 4);
+            dropSub.FontSize = 13; dropSub.Foreground = V.B("SubBrush"); dropSub.HorizontalAlignment = HorizontalAlignment.Center;
+            dropNames.FontSize = 12; dropNames.Foreground = V.B("FaintBrush"); dropNames.HorizontalAlignment = HorizontalAlignment.Center; dropNames.TextAlignment = TextAlignment.Center; dropNames.Margin = new Thickness(0, 12, 0, 0);
+            mid.Children.Add(dropTitle); mid.Children.Add(dropSub); mid.Children.Add(dropNames);
+            frame.Children.Add(mid);
+            dropOverlay.Child = frame;
+            // a drag that ends outside the window sends no event at all: hide when the drag goes quiet
+            dropHide = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+            dropHide.Tick += (s, e) => HideDropOverlay();
+            return dropOverlay;
+        }
+
+        void ShowDropOverlay(IEnumerable<IStorageItem> items)
+        {
+            dropHide.Stop(); dropHide.Start();
+            if (dropOverlay.IsVisible && dropOverlay.Opacity > 0) return;
+            var names = (items ?? Enumerable.Empty<IStorageItem>()).Select(f => f.Name).ToList();
+            dropTitle.Text = names.Count == 1 ? "Drop to attach" : "Drop to attach " + names.Count + " files";
+            string to = target.StartsWith("new:") ? (target == "new:gpt" ? "a new GPT agent" : "a new Claude agent") : target;
+            dropSub.Text = "Sent with your next message to " + to;
+            dropNames.Text = string.Join("\n", names.Take(4)) + (names.Count > 4 ? "\n+" + (names.Count - 4) + " more" : "");
+            dropOverlay.IsVisible = true;
+            dropOverlay.Opacity = 1;
+        }
+
+        void HideDropOverlay()
+        {
+            dropHide.Stop();
+            if (!dropOverlay.IsVisible) return;
+            dropOverlay.Opacity = 0;
+            DispatcherTimer.RunOnce(() => { if (dropOverlay.Opacity == 0) dropOverlay.IsVisible = false; }, TimeSpan.FromMilliseconds(160));
+        }
 
         // =================================================================== updates
         readonly Border updateBar = new Border { IsVisible = false, CornerRadius = new CornerRadius(8), Padding = new Thickness(12, 10, 12, 10), Margin = new Thickness(0, 0, 0, 8) };
@@ -190,15 +288,31 @@ namespace AIHub
             updateBar.IsVisible = true;
         }
 
+        // The new version is pulled and built while AI Hub stays open, then AI Hub lets go of the running agents
+        // (they keep working), closes, and the script swaps the exe and starts it again; it finds the agents and reads on.
         async void ApplyUpdate()
         {
-            var running = hub.Agents.Count(a => a.Active);
-            var q = running > 0 ? running + " agent(s) are running and will be stopped. Update and restart AI Hub now?" : "Pull the new version, rebuild and restart AI Hub?";
-            if (!await Dialogs.Confirm(this, q, "AI Hub update")) return;
-            try { Updater.StartUpdate(); }
-            catch (Exception ex) { Info("Could not start " + Path.GetFileName(Updater.Script) + ": " + ex.Message); return; }
-            hub.Log("Update started: AI Hub closes, " + Path.GetFileName(Updater.Script) + " pulls, rebuilds and restarts it (log: " + Path.Combine(Util.AppDataDir, "update.log") + ").");
+            if (updating) return;
+            var running = hub.Agents.Count(a => a.Status == "running");
+            var q = "Pull the new version, build it, then restart AI Hub?" + (running > 0 ? " The " + running + " running agent" + (running == 1 ? "" : "s") + " keep working during the restart." : "");
+            if (!await Dialogs.Confirm(this, q, "AI Hub update", "Update", "Cancel")) return;
             updating = true;
+            var old = updateBar.Child;
+            var sp = new StackPanel();
+            sp.Children.Add(V.T("Building the update…", 13, "AccentBrush", true));
+            sp.Children.Add(new TextBlock { Text = "AI Hub restarts when it is ready. Agents keep working.", FontSize = 11, Foreground = V.B("FaintBrush"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) });
+            updateBar.Child = sp; updateBar.IsVisible = true;
+            hub.Log("Update: building the new version (log: " + Path.Combine(Util.AppDataDir, "update.log") + ")");
+            var err = await Updater.BuildAsync();
+            if (err != null)
+            {
+                updating = false; updateBar.Child = old;
+                Info("The update could not be built, nothing was changed:\n\n" + err);
+                return;
+            }
+            try { hub.DetachForRestart(); Updater.StartSwap(); }
+            catch (Exception ex) { Info("Could not start " + Path.GetFileName(Updater.Script) + ": " + ex.Message); }
+            hub.Log("Update built: AI Hub restarts now");
             Close();
         }
 
@@ -256,7 +370,13 @@ namespace AIHub
                 ((DockPanel)row.Child).Children.Insert(0, plus); DockPanel.SetDock(plus, Dock.Right);
                 row.PointerEntered += (s, e) => plus.Opacity = 1; row.PointerExited += (s, e) => plus.Opacity = 0;
                 row.Tapped += (s, e) => { if (OnButton(e)) return; if (collapsed.Contains(proj.id)) collapsed.Remove(proj.id); else collapsed.Add(proj.id); RebuildSidebar(); };
-                row.ContextMenu = V.Menu("New chat", (Action)(() => { var c = hub.Store.CreateChat(proj.id, "Chat " + (proj.chats.Count + 1)); RebuildSidebar(); OpenChat(c.id); }),
+                if (proj.paused)
+                {
+                    var tag = new TextBlock { Text = "paused", FontSize = 11, Foreground = V.B("YellowBrush"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 4, 0) };
+                    ((DockPanel)row.Child).Children.Insert(0, tag); DockPanel.SetDock(tag, Dock.Right);
+                }
+                row.ContextMenu = V.Menu(proj.paused ? "Resume all agents" : "Pause all agents", (Action)(() => TogglePause(proj)),
+                    "New chat", (Action)(() => { var c = hub.Store.CreateChat(proj.id, "Chat " + (proj.chats.Count + 1)); RebuildSidebar(); OpenChat(c.id); }),
                     "Rename project", (Action)(async () => { var n = await Dialogs.Ask(this, "Rename project", "Name", proj.name); if (n != null) { hub.Store.Rename(proj.id, n); RebuildSidebar(); RefreshHeader(); } }),
                     "Open project folder", (Action)(() => V.OpenPath(proj.folder)),
                     "Delete project", (Action)(() => DeleteProject(proj)));
@@ -303,11 +423,67 @@ namespace AIHub
 
         void UpdateBadges()
         {
-            foreach (var kv in chatBadges)
+            foreach (var p in hub.Store.Projects) foreach (var c in p.chats)
             {
-                int n = hub.AgentsOf(kv.Key).Count(a => a.Status == "running" || a.Status == "queued");
-                kv.Value.Text = n > 0 ? "● " + n : "";
+                int n = hub.AgentsOf(c.id).Count(a => a.Status == "running" || a.Status == "queued");
+                if (n > 0) { chatWorking.Add(c.id); chatDone.Remove(c.id); }
+                else if (chatWorking.Remove(c.id) && !Seen(c.id)) chatDone.Add(c.id);
+                TextBlock b;
+                if (!chatBadges.TryGetValue(c.id, out b)) continue;
+                string text, brush, tip;
+                if (n > 0) { text = "● working" + (n > 1 ? " " + n : ""); brush = "AccentBrush"; tip = n + " agent" + (n == 1 ? " is" : "s are") + " working"; }
+                else if (chatUnread.Contains(c.id)) { bool d = chatDone.Contains(c.id); text = d ? "● new · done" : "● new"; brush = "YellowBrush"; tip = "An agent sent you a message" + (d ? "; the agents finished working" : ""); }
+                else if (chatDone.Contains(c.id)) { text = "✓ done"; brush = "GreenBrush"; tip = "Finished working"; }
+                else { text = ""; brush = "FaintBrush"; tip = null; }
+                if (n > 0 && chatUnread.Contains(c.id)) { text += " · new"; tip += "; an agent sent you a message"; }
+                if (b.Text != text) { b.Text = text; V.FadeTo(b, 0, 1, 220); }
+                b.Foreground = V.B(brush);
+                ToolTip.SetTip(b, tip);
+                // a slow pulse while working
+                if (n > 0) { if (!(b.Tag is string)) { b.Tag = "pulse"; StartPulse(b); } }
+                else { b.Tag = null; b.Opacity = 1; }
             }
+        }
+
+        // the chat is on screen and the window has focus
+        bool Seen(string id) { return id == chatId && IsActive; }
+
+        void StartPulse(TextBlock b)
+        {
+            var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
+            double ph = 0;
+            t.Tick += (s, e) =>
+            {
+                if (!(b.Tag is string) || b.GetVisualRoot() == null) { t.Stop(); b.Opacity = 1; return; }
+                ph += 0.05 * Math.PI * 2 / 1.6 / 1;   // ~1.6 s per cycle
+                b.Opacity = 0.55 + 0.45 * (0.5 + 0.5 * Math.Cos(ph));
+            };
+            t.Start();
+        }
+
+        // Something for the user arrived in a chat they are not looking at
+        void NoteForUser(string c, ChatItem it)
+        {
+            bool forUser = it.to == "user"
+                || (it.type == "agent" && hub.Find(it.agent) != null && hub.Find(it.agent).Parent == "user")
+                || (it.type == "file" && it.to == "user");
+            if (!forUser || Seen(c)) return;
+            chatUnread.Add(c);
+        }
+
+        // Pause: every agent of the project stops where it is and nothing of it starts until Resume (kept across a
+        // restart of AI Hub, for turning the computer off). Resume restarts the agents that were working.
+        async void TogglePause(Project p)
+        {
+            if (p == null) return;
+            if (p.paused) { hub.ResumeProject(p.id); }
+            else
+            {
+                int working = p.chats.Sum(c => hub.AgentsOf(c.id).Count(a => a.Active));
+                if (working > 0 && !await Dialogs.Confirm(this, working + " agent" + (working == 1 ? " is" : "s are") + " working in \"" + p.name + "\". Pause them now? Their runs stop where they are and continue when you press Resume, even after restarting the computer.", "AI Hub", "Pause", "Cancel")) return;
+                hub.PauseProject(p.id);
+            }
+            RebuildSidebar(); RefreshHeader();
         }
 
         async void NewProject()
@@ -351,12 +527,19 @@ namespace AIHub
             var pane = V.IconBtn("panel", "Show or hide the side panel");
             pane.Click += (s, e) => rightCol.Width = rightCol.Width.Value < 10 ? new GridLength(430) : new GridLength(0);
             DockPanel.SetDock(pane, Dock.Right); head.Children.Add(pane);
+            pauseBtn = V.Btn("Pause project", "ghost", "pause");
+            pauseBtn.Margin = new Thickness(0, 0, 8, 0); pauseBtn.VerticalAlignment = VerticalAlignment.Center;
+            ToolTip.SetTip(pauseBtn, "Pause every agent of this project (for example before turning the computer off). Resume continues their work.");
+            pauseBtn.Click += (s, e) => TogglePause(hub.Store.ProjectOfChat(chatId));
+            DockPanel.SetDock(pauseBtn, Dock.Right); head.Children.Add(pauseBtn);
             var titles = new StackPanel();
             chatTitle.FontFamily = V.F("DisplayFont"); chatTitle.FontSize = 20; chatTitle.FontWeight = FontWeight.SemiBold;
-            chatSub.FontSize = 12; chatSub.Foreground = V.B("FaintBrush"); chatSub.Cursor = V.Hand; chatSub.Margin = new Thickness(0, 2, 0, 0);
+            chatSub.FontSize = 12; chatSub.Foreground = V.B("FaintBrush"); chatSub.TextTrimming = TextTrimming.CharacterEllipsis; chatTitle.TextTrimming = TextTrimming.CharacterEllipsis; chatSub.Cursor = V.Hand; chatSub.Margin = new Thickness(0, 2, 0, 0);
             chatSub.Tapped += (s, e) => { var p = hub.Store.ProjectOfChat(chatId); if (p != null) V.OpenPath(p.folder); };
             ToolTip.SetTip(chatSub, "Open the project folder");
-            titles.Children.Add(chatTitle); titles.Children.Add(chatSub);
+            pausedPill = V.Pill("Paused · nothing runs until you resume", "YellowBrush", "RaisedBrush", 11);
+            pausedPill.HorizontalAlignment = HorizontalAlignment.Left; pausedPill.Margin = new Thickness(0, 6, 0, 0); pausedPill.IsVisible = false;
+            titles.Children.Add(chatTitle); titles.Children.Add(chatSub); titles.Children.Add(pausedPill);
             head.Children.Add(titles);
             var headWrap = new StackPanel();
             headWrap.Children.Add(head);
@@ -788,6 +971,7 @@ namespace AIHub
         void OpenChat(string id)
         {
             chatId = id; focusAgent = null;
+            chatUnread.Remove(id); chatDone.Remove(id);
             var ag = hub.AgentsOf(id);
             var top = ag.Where(a => a.Parent == "user").ToList();
             SetTarget(top.Count > 0 ? top[top.Count - 1].Name : "new:claude");
@@ -804,8 +988,21 @@ namespace AIHub
             var c = hub.Store.Chat(chatId); var p = hub.Store.ProjectOfChat(chatId);
             chatTitle.Text = c != null ? c.name : "";
             chatSub.Text = p != null ? p.name + "   ·   " + p.folder : "";
+            bool paused = p != null && p.paused;
+            if (pausedPill != null) pausedPill.IsVisible = paused;
+            if (pauseBtn != null)
+            {
+                pauseBtn.IsVisible = p != null;
+                var look = V.Btn(paused ? "Resume project" : "Pause project", paused ? "primary" : "ghost", paused ? "play" : "pause"); var inner = look.Content; look.Content = null; pauseBtn.Content = inner;
+                V.SetStyle(pauseBtn, paused ? "primary" : "ghost");
+                AutomationProperties.SetName(pauseBtn, paused ? "Resume project" : "Pause project");
+            }
             RebuildChips();
         }
+
+        // A chat can hold dozens of agents: by default only the ones working (or paused, or the one you look at) get a
+        // chip; the switch at the start shows all of them or hides the row.
+        string ChipMode { get { var m = hub.Cfg.agentChips; return m == "all" || m == "hidden" ? m : "working"; } }
 
         void RebuildChips()
         {
@@ -813,8 +1010,45 @@ namespace AIHub
             if (chatId == null) return;
             var ag = hub.AgentsOf(chatId);
             chips.IsVisible = ag.Count > 0;
+            if (ag.Count == 0) return;
+            var mode = ChipMode;
+            var working = ag.Where(a => a.Active || a.Status == "paused").ToList();
+            chips.Children.Add(ChipSwitch(mode, working.Count, ag.Count));
+            if (mode == "hidden") return;
             chips.Children.Add(Chip(null, "All agents", null, null));
-            foreach (var a in ag) chips.Children.Add(Chip(a.Name, a.Name, a.Kind, a.Status));
+            var shown = mode == "all" ? ag : ag.Where(a => working.Contains(a) || a.Name == focusAgent).ToList();
+            foreach (var a in shown) chips.Children.Add(Chip(a.Name, a.Name, a.Kind, a.Status));
+            if (mode == "working" && shown.Count == 0)
+            {
+                var none = new TextBlock { Text = "No agent is working", FontSize = 12, Foreground = V.B("FaintBrush"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 5, 0, 0) };
+                chips.Children.Add(none);
+            }
+        }
+
+        Control ChipSwitch(string mode, int working, int all)
+        {
+            var sp = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 10, 6), VerticalAlignment = VerticalAlignment.Center };
+            var ic = V.Icon("filter", 12, "FaintBrush"); ic.Margin = new Thickness(2, 0, 6, 0); ic.VerticalAlignment = VerticalAlignment.Center; sp.Children.Add(ic);
+            Action<string, string> opt = (key, label) =>
+            {
+                bool on = mode == key;
+                var t = new TextBlock { Text = label, FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Padding = new Thickness(6, 5, 6, 5),
+                    Foreground = on ? V.B("TextBrush") : V.B("FaintBrush"), FontWeight = on ? FontWeight.SemiBold : FontWeight.Normal, Cursor = V.Hand, Background = Brushes.Transparent };
+                if (!on)
+                {
+                    t.PointerEntered += (s, e) => t.Foreground = V.B("SubBrush");
+                    t.PointerExited += (s, e) => t.Foreground = V.B("FaintBrush");
+                }
+                t.Tapped += (s, e) => { hub.Cfg.agentChips = key; try { hub.Cfg.Save(); } catch { } RebuildChips(); };
+                ToolTip.SetTip(t, key == "working" ? "Show only the agents that are working" : key == "all" ? "Show every agent of this chat" : "Hide the agents row");
+                sp.Children.Add(t);
+            };
+            opt("working", "Working " + working);
+            opt("all", "All " + all);
+            opt("hidden", "Hide");
+            var line = new Border { Width = 1, Height = 16, Background = V.B("LineStrongBrush"), Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            sp.Children.Add(line);
+            return sp;
         }
 
         Control Chip(string agent, string text, string kind, string status)
@@ -879,7 +1113,9 @@ namespace AIHub
 
         void OnItem(string c, ChatItem it)
         {
+            NoteForUser(c, it);
             if (c != chatId) { UpdateBadges(); return; }
+            if (chatUnread.Contains(c)) UpdateBadges();
             if (focusAgent != null && it.agent != focusAgent && it.to != focusAgent) return;
             bool atBottom = timeline.AtBottom();
             emptyState.IsVisible = false;
@@ -1050,6 +1286,22 @@ namespace AIHub
                 if (err != null) { cancel.IsEnabled = false; ToolTip.SetTip(cancel, err); RefreshItemRow(it); }
             };
             row.Children.Add(cancel);
+            // Send now: only when one of them is busy (an idle agent reads it at once anyway)
+            var busy = unread.Where(n => { var ag = hub.Find(n); return ag != null && (ag.Status == "running" || ag.Status == "queued"); }).ToList();
+            if (busy.Count > 0)
+            {
+                var now = V.Btn("Send now", "ghost", "send");
+                now.Padding = new Thickness(8, 2, 8, 2); now.Margin = new Thickness(4, -3, 0, -3); now.FontSize = 11.5;
+                ToolTip.SetTip(now, "Stop " + string.Join(", ", busy) + "'s current run and give " + (busy.Count == 1 ? "it" : "them") + " this message right away (" + (busy.Count == 1 ? "it continues" : "they continue") + " the task after)");
+                now.Click += (s, e) =>
+                {
+                    string err; var n = hub.SendNow(it, out err);
+                    now.IsEnabled = false;
+                    if (err != null) ToolTip.SetTip(now, err);
+                    if (n.Count > 0) { now.Content = "Sending…"; }
+                };
+                row.Children.Add(now);
+            }
             return row;
         }
 
@@ -1121,15 +1373,31 @@ namespace AIHub
                 var tx = new StackPanel { Margin = new Thickness(10, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
                 tx.Children.Add(V.T(Path.GetFileName(path), 12.5, "TextBrush", true));
                 long len = 0; try { len = new FileInfo(path).Length; } catch { }
-                tx.Children.Add(V.T(File.Exists(path) ? V.FormatSize(len) + "  ·  click to preview" : "file missing", 11, "FaintBrush"));
+                bool av = MediaViewer.IsVideo(path) || MediaViewer.IsAudio(path);
+                if (av) ic.Child = V.Icon(MediaViewer.IsAudio(path) ? "music" : "play", 15, "AccentBrush");
+                tx.Children.Add(V.T(File.Exists(path) ? V.FormatSize(len) + (av ? "  ·  click to play" : "  ·  click to preview") : "file missing", 11, "FaintBrush"));
                 sp.Children.Add(tx);
                 holder.Child = new Border { Background = V.B("CardBrush"), BorderBrush = V.B("LineStrongBrush"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Padding = new Thickness(8), Child = sp, MaxWidth = 340 };
             };
             render();
-            holder.Tapped += (s, e) => { tabFiles.IsChecked = true; ShowPreview(path); };
+            holder.Tapped += (s, e) => OpenFile(path);
             holder.AttachedToVisualTree += (s, e) => { List<Action> l; if (!liveImages.TryGetValue(path, out l)) liveImages[path] = l = new List<Action>(); if (!l.Contains(render)) l.Add(render); };
             holder.DetachedFromVisualTree += (s, e) => { List<Action> l; if (liveImages.TryGetValue(path, out l)) l.Remove(render); };
             return holder;
+        }
+
+        // pictures, videos and sounds open in the full-window viewer (Left / Right go through the chat's media); the
+        // rest goes to the preview panel
+        void OpenFile(string path)
+        {
+            if (MediaViewer.IsMedia(path) && File.Exists(path)) { viewer.Open(path, ChatMedia()); return; }
+            tabFiles.IsChecked = true; ShowPreview(path);
+        }
+
+        List<string> ChatMedia()
+        {
+            if (chatId == null) return new List<string>();
+            return hub.Store.ItemsOf(chatId).Where(i => i.files != null).SelectMany(i => i.files).Where(f => MediaViewer.IsMedia(f) && File.Exists(f)).ToList();
         }
 
         Control FileCard(ChatItem it)
@@ -1191,9 +1459,25 @@ namespace AIHub
             workingRow.Children.Add(dots);
             workingRow.Children.Add(new TextBlock
             {
-                Text = string.Join(", ", running.Select(a => a.Name + (a.Status == "queued" ? " (queued)" : ""))) + (running.Count == 1 ? " is working" : " are working"),
+                Text = WorkingText(running),
                 FontSize = 12, Foreground = V.B("SubBrush"), VerticalAlignment = VerticalAlignment.Center
             });
+        }
+
+        // "Pip is working · Nib is waiting for a free slot (4 of 4 agents run, Send now starts it anyway)"
+        string WorkingText(List<Agent> list)
+        {
+            var run = list.Where(a => a.Status != "queued").Select(a => a.Name).ToList();
+            var wait = list.Where(a => a.Status == "queued").Select(a => a.Name).ToList();
+            var parts = new List<string>();
+            if (run.Count > 0) parts.Add(string.Join(", ", run) + (run.Count == 1 ? " is working" : " are working"));
+            if (wait.Count > 0)
+            {
+                int busy = hub.Agents.Count(a => a.Status == "running");
+                parts.Add(string.Join(", ", wait) + (wait.Count == 1 ? " is" : " are") + " waiting for a free slot" +
+                    (busy >= hub.Cfg.maxConcurrent ? " (" + busy + " of " + hub.Cfg.maxConcurrent + " run) · Send now starts it" : ""));
+            }
+            return string.Join("  ·  ", parts);
         }
 
         void OnAgentChanged(Agent a)
@@ -1466,11 +1750,25 @@ namespace AIHub
                 {
                     var bmp = V.LoadImage(path);
                     if (bmp == null) { if (!live) preview.Content = V.Wrap("Could not load the image (it may still be being written).", 12.5, "FaintBrush"); return; }
-                    var img = new Image { Source = bmp, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly, VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Center };
+                    var img = new Image { Source = bmp, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly, VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Center, Cursor = V.Hand };
+                    ToolTip.SetTip(img, "Click to open full size (zoom and move)");
+                    img.Tapped += (s, e) => viewer.Open(path, ChatMedia());
                     RenderOptions.SetBitmapInterpolationMode(img, BitmapInterpolationMode.HighQuality);
                     var info = V.T(bmp.PixelSize.Width + " x " + bmp.PixelSize.Height + "  ·  " + V.FormatSize(new FileInfo(path).Length), 11, "FaintBrush"); info.Margin = new Thickness(0, 8, 0, 0);
                     var dp = new DockPanel(); DockPanel.SetDock(info, Dock.Bottom); dp.Children.Add(info); dp.Children.Add(img);
                     preview.Content = dp;
+                    return;
+                }
+                if (MediaViewer.IsVideo(path) || MediaViewer.IsAudio(path))
+                {
+                    var card = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 40, 0, 0) };
+                    var play = new Button { Classes = { "icon" }, Width = 84, Height = 84, CornerRadius = new CornerRadius(42), Background = V.B("AccentSoftBrush"), HorizontalAlignment = HorizontalAlignment.Center, Content = V.Icon("play", 34, "AccentBrush") };
+                    AutomationProperties.SetName(play, "Play");
+                    play.Click += (s, e) => viewer.Open(path, ChatMedia());
+                    card.Children.Add(play);
+                    var cap = V.T((MediaViewer.IsAudio(path) ? "Sound" : "Video") + "  ·  " + V.FormatSize(new FileInfo(path).Length), 12, "FaintBrush"); cap.HorizontalAlignment = HorizontalAlignment.Center; cap.Margin = new Thickness(0, 12, 0, 0);
+                    card.Children.Add(cap);
+                    preview.Content = card;
                     return;
                 }
                 var fi = new FileInfo(path);

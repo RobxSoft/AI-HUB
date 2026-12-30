@@ -14,6 +14,16 @@ Avalonia on .NET 10: `dist\AIHub.exe` on Windows, `dist/AI Hub.app` on a Mac.
 - **Agents talk to each other and spawn helpers** through the hub's own MCP tools.
 - **Images and files:** attach files (button, drag and drop, or paste a screenshot with Ctrl+V / Cmd+V) to a task or message. Agents
   can pass files to each other and show results to you with `share_file`.
+- **Image viewer and media player:** click a picture to open it over the whole window: wheel to zoom at the cursor,
+  drag to move, double-click (or 0 / 1) for fit / actual size, Left / Right for the other pictures and videos of the
+  chat, Esc to close. Videos and sounds play in the same viewer (libvlc, bundled on Windows and macOS; on Linux
+  install VLC): play / pause (Space), seek, volume, speed, loop, Shift+Left / Right to jump 5 s.
+- **Drag and drop:** dragging files over the window shows where they go ("Drop to attach", the names, the target).
+- **Agent chips:** the row above the chat shows only the agents that are working by default; switch to All, or
+  Hide the row (remembered).
+- **Chat status in the sidebar:** each chat shows "working" (pulsing) while its agents run, "new" when an agent sent
+  you something you have not seen, and "done" when its agents finished while you were elsewhere. Opening the chat
+  clears it.
 - **Live preview:** the "Files and live preview" panel lists the project's files (newest first) and renders
   images, Markdown, text and code, reloading automatically when an agent changes the file.
 - **Long chats and big files stay fast.** The chat and large previews are virtualized lists: only what is on screen
@@ -39,6 +49,16 @@ A message to a busy agent waits in its inbox until the agent reads it (at the en
 calls `read_inbox`). Until then the message shows **Not read yet · Cancel**: Cancel takes it back, so the agent never
 sees it, and the bubble fades with "Cancelled before it was read". Sent to several agents at once, it is taken back
 from those that have not read it yet.
+
+## Pausing a project (turning the computer off)
+
+**Pause project** (in the chat header, or right-click the project in the sidebar) stops every agent of the project
+where it is and keeps anything of the project from starting: messages to its agents wait. The pause is saved, so it
+holds across a restart of AI Hub or of the computer; the project shows **paused** in the sidebar.
+**Resume project** restarts the agents that were working or had messages waiting, on their same session. Each is
+told it was paused (and, if its run was cut, to check what it was in the middle of) and gets the messages that came
+meanwhile. Closing AI Hub while agents work asks **Pause and quit** (they continue on the next launch, after Resume)
+or **Stop and quit**. Control API: `POST /api/<token>/pause {project}` and `/resume {project}` (id or name).
 
 ## @mentions and other chats
 
@@ -90,6 +110,13 @@ nobody holds it; every other agent gets "Not your turn" with the holder's name u
 get `control_status` and `take_control(server)`. From outside the hub (a person or another Claude Code session
 driving Studio): `POST /api/<token>/control {"server":"Roblox_Studio","hold":true}` (and `hold:false` to free it;
 `force:true` overrides an agent). Every change is posted in the chat.
+
+**Parallel files (Blender).** A single-writer server's background tools (names ending in `_for_cli`, or taking a
+`blend_file`) do not need the hand: they open their own background Blender on the file they are given, so every
+agent can build its own `.blend` at the same time. The hub runs them on up to 4 extra server processes per server
+and points them at the newest installed Blender when `BLENDER_PATH` is not set. To share work, agents get
+`claim_file(path, note?, shared?)` (others' background calls on that file are refused), `wait_file(path)` (waits
+until the file is released), `release_file(path, give_to?, note?)` and `file_status`. Claims end with the run.
 
 ## Safety limits (Settings)
 
@@ -174,10 +201,13 @@ AI Hub updates itself from the git remote of the folder it was built in.
 
 - **On launch** it fetches the remote in the background. When the branch has new commits, an **Update available**
   card appears at the bottom of the sidebar (hover the button to see the changes).
-- **Update and restart** asks first (running agents are stopped), closes AI Hub, then `update.ps1` (Windows) or
-  `update.sh` (macOS, Linux) pulls (`git pull --ff-only`), rebuilds into `dist/AIHub.next`, swaps it in only if the
-  build succeeded, and starts AI Hub again with the same arguments. If anything fails, it says why and starts the
-  previous version.
+- **Update and restart does not stop the agents.** AI Hub pulls (`git pull --ff-only`) and builds the new version
+  into `dist/AIHub.next` while it stays open (`update.ps1 -BuildOnly` / `update.sh --build-only`). If the build
+  fails nothing changes. Then it lets go of the running agents, closes, and the script swaps the new build in and
+  starts it with the same arguments. Agent CLIs run detached from AI Hub and write to files under
+  `run/live` in the data folder, so they keep working through the restart; the new AI Hub takes the same port and
+  token, finds them again and reads on where the old one stopped. Queued agents and unread messages are kept too.
+  A normal quit still stops the agents (or pauses them: "Pause and quit").
 - **By hand:** `powershell -ExecutionPolicy Bypass -File update.ps1` or `bash update.sh` (close AI Hub first);
   `-CheckOnly` / `--check-only` only shows what is waiting.
 - **Log:** `update.log` in the data folder. Turn the launch check off in Settings > Updates.

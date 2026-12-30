@@ -63,6 +63,30 @@ namespace AIHub
             return Show(owner, w);
         }
 
+        /// <summary>A question with several answers: returns the index of the chosen button, or -1 when closed. The last choice is the primary one.</summary>
+        public static async Task<int> Choose(Window owner, string text, params string[] choices)
+        {
+            var w = Shell("AI Hub", 500);
+            int picked = -1;
+            var sp = new StackPanel { Margin = new Thickness(22, 18, 22, 18) };
+            sp.Children.Add(V.Wrap(text, 13, "TextBrush"));
+            var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 18, 0, 0) };
+            for (int i = 0; i < choices.Length; i++)
+            {
+                int k = i; bool last = i == choices.Length - 1;
+                var b = V.Btn(choices[i], last ? "primary" : "outline");
+                if (!last) b.Margin = new Thickness(0, 0, 8, 0);
+                if (i == 0) b.IsCancel = true;
+                if (last) b.IsDefault = true;
+                b.Click += (s, e) => { picked = k; w.Close(true); };
+                row.Children.Add(b);
+            }
+            sp.Children.Add(row);
+            w.Content = sp;
+            await Show(owner, w);
+            return picked;
+        }
+
         public static async Task<string> Ask(Window owner, string title, string label, string value)
         {
             var w = Shell(title);

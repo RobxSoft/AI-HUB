@@ -111,6 +111,23 @@ namespace AIHub
             return sb.ToString();
         }
 
+        /// <summary>The newest installed Blender (PATH first), or null.</summary>
+        public static string FindBlender()
+        {
+            var w = Which("blender"); if (w != null) return w;
+            var roots = new List<string>();
+            if (IsWindows) { roots.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Blender Foundation")); }
+            if (IsMac && File.Exists("/Applications/Blender.app/Contents/MacOS/Blender")) return "/Applications/Blender.app/Contents/MacOS/Blender";
+            foreach (var r in roots)
+            {
+                if (!Directory.Exists(r)) continue;
+                var best = Directory.GetDirectories(r).Select(d => Path.Combine(d, "blender.exe")).Where(File.Exists)
+                    .OrderByDescending(p => { Version v; return Version.TryParse(Path.GetFileName(Path.GetDirectoryName(p)).Replace("Blender", "").Trim(), out v) ? v : new Version(0, 0); }).FirstOrDefault();
+                if (best != null) return best;
+            }
+            return null;
+        }
+
         /// <summary>Find an executable on PATH (honours PATHEXT on Windows). Returns null if not found.</summary>
         public static string Which(string name)
         {

@@ -15,6 +15,7 @@ namespace AIHub
         public string name { get; set; }
         public string folder { get; set; }
         public List<ChatInfo> chats { get; set; }
+        public bool paused { get; set; }   // the user paused every agent of the project (kept across restarts)
         public Project() { chats = new List<ChatInfo>(); }
     }
 
@@ -50,6 +51,22 @@ namespace AIHub
         public string lastResult { get; set; }
         public string model { get; set; }
         public string effort { get; set; }
+        // kept only while the agent is paused, so a pause survives a restart of AI Hub (computer turned off)
+        public bool resumePending { get; set; }   // its work was cut or waiting when it was paused: Resume restarts it
+        public string pendingPrompt { get; set; } // first-run prompt of an agent paused before it ever ran
+        public string carry { get; set; }         // messages it had not read yet when it was paused
+        public bool interrupted { get; set; }     // its run was cut by the pause
+        public bool forParent { get; set; }       // that run was for its parent agent
+        // a run left going by an update restart: the next AI Hub finds the process and reads its output on
+        public int livePid { get; set; }
+        public long liveStart { get; set; }
+        public string liveIn { get; set; }
+        public string liveOut { get; set; }
+        public string liveErr { get; set; }
+        public long liveOutPos { get; set; }
+        public long liveErrPos { get; set; }
+        public bool liveForParent { get; set; }
+        public bool queuedAtRestart { get; set; }
     }
 
     public class ChatFile
@@ -190,6 +207,11 @@ namespace AIHub
         public List<ChatItem> ItemsOf(string chatId)
         {
             lock (L) { List<ChatItem> l; return Items.TryGetValue(chatId, out l) ? l.ToList() : new List<ChatItem>(); }
+        }
+
+        public void SetPaused(string projectId, bool paused)
+        {
+            lock (L) { var p = Projects.FirstOrDefault(x => x.id == projectId); if (p == null) return; p.paused = paused; projectsDirty = true; }
         }
 
         public void MarkDirty(string chatId) { lock (L) if (chatId != null) dirty.Add(chatId); }

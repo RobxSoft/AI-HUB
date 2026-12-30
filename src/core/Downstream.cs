@@ -212,6 +212,13 @@ namespace AIHub
             return go();
         }
 
+        /// <summary>A message the server ignores (it ends a pending read of its stdin, see Hub.CallFileTool).</summary>
+        public void Poke()
+        {
+            if (proc == null || stopped) return;
+            try { Notify("notifications/initialized", J.D()); } catch { }
+        }
+
         public void Stop()
         {
             stopped = true;

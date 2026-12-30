@@ -51,6 +51,12 @@ namespace AIHub
             { "chat", "M20 12a8 8 0 0 1-11.6 7.1L4 20l1.1-4.6A8 8 0 1 1 20 12z" },
             { "settings", "M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6zM12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1" },
             { "stop", "M6 6h12v12H6z" },
+            { "pause", "M8 5v14M16 5v14" },
+            { "minus", "M5 12h14" },
+            { "music", "M9 18V5l11-2v13M9 18a3 3 0 1 1-6 0a3 3 0 1 1 6 0zM20 16a3 3 0 1 1-6 0a3 3 0 1 1 6 0z" },
+            { "volume", "M11 5L6 9H3v6h3l5 4zM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13" },
+            { "filter", "M4 5h16M7 12h10M10 19h4" },
+            { "play", "M7 4.5v15l12-7.5z" },
             { "folder", "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" },
             { "update", "M20 11A8 8 0 0 0 5.3 6.7L3 9M3 4v5h5M4 13a8 8 0 0 0 14.7 4.3L21 15M21 20v-5h-5" },
             { "refresh", "M20 11A8 8 0 0 0 5.3 6.7L3 9M3 4v5h5M4 13a8 8 0 0 0 14.7 4.3L21 15M21 20v-5h-5" },
@@ -127,7 +133,7 @@ namespace AIHub
         public static IBrush KindSoft(string kind) { return B(kind == "claude" ? "ClaudeSoftBrush" : kind == "gpt" ? "GptSoftBrush" : "UserSoftBrush"); }
         public static string StatusKey(string s)
         {
-            switch (s) { case "running": return "AccentBrush"; case "queued": return "YellowBrush"; case "done": return "GreenBrush"; case "error": return "RedBrush"; default: return "FaintBrush"; }
+            switch (s) { case "running": return "AccentBrush"; case "queued": return "YellowBrush"; case "done": return "GreenBrush"; case "paused": return "YellowBrush"; case "error": return "RedBrush"; default: return "FaintBrush"; }
         }
 
         // The mark of each AI, drawn in vector so it stays sharp at any size: Claude's radiating spark, and the

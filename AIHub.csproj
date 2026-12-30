@@ -19,6 +19,11 @@
     <PublishSingleFile>true</PublishSingleFile>
     <SelfContained>false</SelfContained>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <!-- the video player's libvlc files ride inside the one file too (extracted on first launch) -->
+    <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
+    <VlcWindowsX86Enabled>false</VlcWindowsX86Enabled>
+    <VlcWindowsX64Enabled Condition="'$(RuntimeIdentifier)' == 'win-arm64'">false</VlcWindowsX64Enabled>
+    <VlcWindowsArm64Enabled Condition="'$(RuntimeIdentifier)' != 'win-arm64'">false</VlcWindowsArm64Enabled>
     <DebugType>embedded</DebugType>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
   </PropertyGroup>
@@ -33,5 +38,18 @@
     <PackageReference Include="Avalonia" Version="11.3.24" />
     <PackageReference Include="Avalonia.Desktop" Version="11.3.24" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.24" />
+    <!-- media player: libvlc (Windows and macOS packages; on Linux the system's libvlc is used) -->
+    <PackageReference Include="LibVLCSharp.Avalonia" Version="3.10.2" />
+  </ItemGroup>
+  <!-- only what plays local video and sound files (the whole set is ~190 MB) -->
+  <ItemGroup>
+    <VlcWindowsX64IncludeFiles Include="libvlc.dll;libvlccore.dll;plugins\access\libfilesystem_plugin.dll;plugins\codec\libavcodec_plugin.dll;plugins\codec\libd3d11va_plugin.dll;plugins\codec\libdxva2_plugin.dll;plugins\codec\libvorbis_plugin.dll;plugins\codec\libopus_plugin.dll;plugins\codec\libflac_plugin.dll;plugins\codec\libaraw_plugin.dll;plugins\demux\%2A%2A;plugins\packetizer\%2A%2A;plugins\audio_output\%2A%2A;plugins\video_output\%2A%2A;plugins\video_chroma\%2A%2A;plugins\audio_filter\%2A%2A;plugins\audio_mixer\%2A%2A;plugins\stream_filter\%2A%2A;plugins\misc\%2A%2A;plugins\d3d11\%2A%2A;plugins\d3d9\%2A%2A" />
+    <VlcWindowsArm64IncludeFiles Include="libvlc.dll;libvlccore.dll;plugins\access\libfilesystem_plugin.dll;plugins\codec\libavcodec_plugin.dll;plugins\codec\libd3d11va_plugin.dll;plugins\codec\libdxva2_plugin.dll;plugins\codec\libvorbis_plugin.dll;plugins\codec\libopus_plugin.dll;plugins\codec\libflac_plugin.dll;plugins\codec\libaraw_plugin.dll;plugins\demux\%2A%2A;plugins\packetizer\%2A%2A;plugins\audio_output\%2A%2A;plugins\video_output\%2A%2A;plugins\video_chroma\%2A%2A;plugins\audio_filter\%2A%2A;plugins\audio_mixer\%2A%2A;plugins\stream_filter\%2A%2A;plugins\misc\%2A%2A;plugins\d3d11\%2A%2A;plugins\d3d9\%2A%2A" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == '' Or $(RuntimeIdentifier.StartsWith('win'))">
+    <PackageReference Include="VideoLAN.LibVLC.Windows" Version="3.0.24" />
+  </ItemGroup>
+  <ItemGroup Condition="$(RuntimeIdentifier.StartsWith('osx'))">
+    <PackageReference Include="VideoLAN.LibVLC.Mac" Version="3.1.3.2" />
   </ItemGroup>
 </Project>

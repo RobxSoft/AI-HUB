@@ -35,6 +35,7 @@ namespace AIHub
         public string codexSandbox { get; set; }         // read-only | workspace-write | danger-full-access
         public string claudeModel { get; set; }
         public string codexModel { get; set; }
+        public string agentChips { get; set; }     // agents above the chat: "working" (default), "all" or "hidden"
         public bool skipUpdateCheck { get; set; }  // true = do not look for a new version on launch
         public int permVersion { get; set; }      // 1 = Claude default moved from acceptEdits to auto
         public string codexEffort { get; set; }   // model_reasoning_effort for GPT agents ("" = high)
