@@ -22,7 +22,7 @@ using Path = System.IO.Path;
 
 namespace AIHub
 {
-    public class MainWindow : Window
+    public partial class MainWindow : Window
     {
         readonly Hub hub;
         string chatId;              // current chat
@@ -115,6 +115,7 @@ namespace AIHub
             var shell = new Panel();
             shell.Children.Add(root);
             shell.Children.Add(BuildDropOverlay());
+            shell.Children.Add(toastStack);
             shell.Children.Add(mediaLayer);
             Content = shell;
             viewer = new MediaViewer(mediaLayer, this);
@@ -165,7 +166,7 @@ namespace AIHub
                 else if (op == "models") { BuildModelPopup(); modelFlyout.ShowAt(modelBtn); }
                 else if (op == "chat") { focusAgent = null; OpenChat(arg); }
                 else if (op == "scroll") { double y; if (arg == "end") timeline.ScrollToEndLater(); else if (double.TryParse(arg, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out y)) timeline.ScrollToFraction(y); }
-                else if (op == "update-check") { CheckForUpdates(arg != "loud"); }
+                else if (op == "update-check") { _ = CheckForUpdates(arg != "loud"); }
                 else if (op == "refresh") { RebuildSidebar(); RefreshHeader(); }
                 else if (op == "media") { if (arg != null) viewer.Open(arg, ChatMedia()); }
                 else if (op == "media-key") { Key k; if (Enum.TryParse(arg, out k)) viewer.HandleKey(new KeyEventArgs { Key = k }); }
@@ -181,7 +182,14 @@ namespace AIHub
                 if (first != null) OpenChat(first.id);
                 UpdateStatus();
                 input.Focus();
-                if (!hub.Cfg.skipUpdateCheck) CheckForUpdates(true);
+                if (!hub.Cfg.skipUpdateCheck) _ = CheckForUpdates(true);
+                if (Program.Restarted)
+                {
+                    // started by the previous AI Hub, which had the focus: Windows may open it minimized or behind
+                    if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+                    Activate();
+                    DispatcherTimer.RunOnce(() => { if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal; Activate(); }, TimeSpan.FromMilliseconds(600));
+                }
             };
             Closing += async (s, e) =>
             {
@@ -270,12 +278,12 @@ namespace AIHub
         readonly Border updateBar = new Border { IsVisible = false, CornerRadius = new CornerRadius(8), Padding = new Thickness(12, 10, 12, 10), Margin = new Thickness(0, 0, 0, 8) };
         bool updating;
 
-        async void CheckForUpdates(bool quiet)
+        async Task CheckForUpdates(bool quiet)
         {
             var info = await Updater.CheckAsync();
             if (info.Error != null) { hub.Log("Update check skipped: " + info.Error); if (!quiet) Info("Could not check for updates: " + info.Error); return; }
             hub.Log(info.Behind > 0 ? "Update available: " + info.Behind + " change(s) on " + info.Upstream : "AI Hub is up to date with " + info.Upstream);
-            if (info.Behind == 0) { updateBar.IsVisible = false; if (!quiet) Info("AI Hub is up to date."); return; }
+            if (info.Behind == 0) { updateBar.IsVisible = false; if (!quiet) Info("AI Hub is up to date" + (info.Upstream != "" ? " with " + info.Upstream : "") + "."); return; }
             var sp = new StackPanel();
             sp.Children.Add(V.T("Update available", 13, "AccentBrush", true));
             sp.Children.Add(new TextBlock { Text = info.Behind + (info.Behind == 1 ? " new change" : " new changes") + " on " + info.Upstream, FontSize = 11, Foreground = V.B("FaintBrush"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 8) });
@@ -288,31 +296,75 @@ namespace AIHub
             updateBar.IsVisible = true;
         }
 
-        // The new version is pulled and built while AI Hub stays open, then AI Hub lets go of the running agents
-        // (they keep working), closes, and the script swaps the exe and starts it again; it finds the agents and reads on.
+        // "Update and restart": a progress window while AI Hub pulls, builds and installs the new version itself, then it
+        // lets go of the running agents (they keep working), starts the new AI Hub and closes; the new one reads on.
         async void ApplyUpdate()
         {
             if (updating) return;
             var running = hub.Agents.Count(a => a.Status == "running");
-            var q = "Pull the new version, build it, then restart AI Hub?" + (running > 0 ? " The " + running + " running agent" + (running == 1 ? "" : "s") + " keep working during the restart." : "");
+            var q = "Download and build the new version, then restart AI Hub?" + (running > 0 ? " The " + running + " running agent" + (running == 1 ? "" : "s") + " keep working during the restart." : "");
             if (!await Dialogs.Confirm(this, q, "AI Hub update", "Update", "Cancel")) return;
             updating = true;
-            var old = updateBar.Child;
-            var sp = new StackPanel();
-            sp.Children.Add(V.T("Building the update…", 13, "AccentBrush", true));
-            sp.Children.Add(new TextBlock { Text = "AI Hub restarts when it is ready. Agents keep working.", FontSize = 11, Foreground = V.B("FaintBrush"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) });
-            updateBar.Child = sp; updateBar.IsVisible = true;
-            hub.Log("Update: building the new version (log: " + Path.Combine(Util.AppDataDir, "update.log") + ")");
-            var err = await Updater.BuildAsync();
+            var up = new SelfUpdate();
+            var w = new Window
+            {
+                Title = "Updating AI Hub", Width = 480, SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                CanResize = false, ShowInTaskbar = false, Background = V.B("SurfaceBrush"), Icon = V.AppIcon()
+            };
+            V.DarkChrome(w, 0x1F1916);
+            var sp = new StackPanel { Margin = new Thickness(24, 20, 24, 20) };
+            var step = V.T("Starting…", 14, "TextBrush", true);
+            var pct = V.T("0 %", 12, "FaintBrush");
+            var head = new DockPanel(); DockPanel.SetDock(pct, Dock.Right); head.Children.Add(pct); head.Children.Add(step);
+            sp.Children.Add(head);
+            var bar = new ProgressBar { Minimum = 0, Maximum = 1, Value = 0, Height = 6, MinHeight = 6, Margin = new Thickness(0, 12, 0, 8), Foreground = V.B("AccentBrush"), Background = V.B("LineBrush"), CornerRadius = new CornerRadius(3) };
+            sp.Children.Add(bar);
+            var detail = new TextBlock { FontSize = 11, Foreground = V.B("FaintBrush"), TextTrimming = TextTrimming.CharacterEllipsis, Text = running > 0 ? "Agents keep working while AI Hub updates." : " " };
+            sp.Children.Add(detail);
+            var btnRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 16, 0, 0) };
+            var cancel = V.Btn("Cancel", "outline");
+            btnRow.Children.Add(cancel);
+            sp.Children.Add(btnRow);
+            w.Content = sp;
+            bool done = false, failed = false;
+            cancel.Click += (s, e) => { if (failed) { w.Close(); return; } cancel.IsEnabled = false; step.Text = "Cancelling…"; up.Cancel(); };
+            w.Closing += (s, e) => { if (!done && !failed) { e.Cancel = true; } };   // only Cancel or the end closes it
+            double shown = 0;
+            up.Progress = (f, st, d) => Dispatcher.UIThread.Post(() =>
+            {
+                if (f < shown) f = shown; shown = f;
+                bar.Value = f; pct.Text = Math.Round(f * 100) + " %"; step.Text = st;
+                if (!string.IsNullOrEmpty(d)) detail.Text = d;
+                if (f >= 0.93) cancel.IsEnabled = false;   // installing: too late to stop
+            });
+            _ = w.ShowDialog(this);
+            hub.Log("Update: downloading and building (log: " + Path.Combine(Util.AppDataDir, "update.log") + ")");
+            var err = await up.Run();
             if (err != null)
             {
-                updating = false; updateBar.Child = old;
-                Info("The update could not be built, nothing was changed:\n\n" + err);
+                failed = true; updating = false;
+                step.Text = err == "Cancelled." ? "Update cancelled" : "The update could not be installed";
+                step.Foreground = V.B(err == "Cancelled." ? "TextBrush" : "RedBrush");
+                detail.Text = err == "Cancelled." ? "Nothing was changed." : err + "\n\nNothing was changed. Log: " + Path.Combine(Util.AppDataDir, "update.log");
+                detail.TextWrapping = TextWrapping.Wrap; detail.TextTrimming = TextTrimming.None;
+                bar.Value = 0; pct.Text = "";
+                cancel.Content = V.T("Close", 13); cancel.IsEnabled = true;
+                hub.Log("Update failed: " + err);
                 return;
             }
-            try { hub.DetachForRestart(); Updater.StartSwap(); }
-            catch (Exception ex) { Info("Could not start " + Path.GetFileName(Updater.Script) + ": " + ex.Message); }
-            hub.Log("Update built: AI Hub restarts now");
+            bar.Value = 1; pct.Text = "100 %"; step.Text = "Restarting AI Hub…";
+            await Task.Delay(400);
+            try { hub.DetachForRestart(); up.Launch(); }
+            catch (Exception ex)
+            {
+                failed = true; updating = false;
+                step.Text = "Installed, but AI Hub could not restart itself"; detail.TextWrapping = TextWrapping.Wrap; detail.TextTrimming = TextTrimming.None;
+                detail.Text = ex.Message + "\n\nOpen AI Hub again to use the new version.";
+                cancel.Content = V.T("Close", 13); cancel.IsEnabled = true;
+                return;
+            }
+            hub.Log("Update installed: AI Hub restarts now");
+            done = true; w.Close();
             Close();
         }
 
@@ -343,10 +395,29 @@ namespace AIHub
             bSettings.Click += (s, e) => OpenSettings();
             var bStop = V.Btn("Stop all agents", "ghost", "stop");
             bStop.Click += async (s, e) => { if (await Dialogs.Confirm(this, "Stop every agent started by AI Hub?")) hub.StopAll(); };
+            var bUpdate = V.Btn("Check for updates", "ghost", "update");
+            ToolTip.SetTip(bUpdate, "Look for a new version of AI Hub on its git remote now");
+            bUpdate.Click += async (s, e) =>
+            {
+                var label = ((StackPanel)bUpdate.Content).Children.OfType<TextBlock>().First();
+                bUpdate.IsEnabled = false; label.Text = "Checking for updates…";
+                try { await CheckForUpdates(false); }
+                finally { bUpdate.IsEnabled = true; label.Text = "Check for updates"; }
+            };
+            var bPhone = V.Btn("Phone", "ghost", "phone");
+            ToolTip.SetTip(bPhone, "Follow and answer your chats from your phone through a relay server");
+            bPhone.Click += async (s, e) => { if (hub.Companion != null) await new PhoneWindow(hub).ShowDialog(this); };
+            Action phoneLabel = () =>
+            {
+                var c = hub.Companion; var label = ((StackPanel)bPhone.Content).Children.OfType<TextBlock>().First();
+                label.Text = c == null || c.Status == "off" ? "Phone" : c.Status == "online" ? "Phone · connected" + (c.Devices.Count > 0 ? " (" + c.Devices.Count + ")" : "") : c.Status == "error" ? "Phone · problem" : "Phone · connecting…";
+            };
+            if (hub.Companion != null) hub.Companion.Changed += () => Ui(phoneLabel);
+            phoneLabel();
             var bLogs = V.Btn("Open logs folder", "ghost", "folder");
             bLogs.Click += (s, e) => V.OpenPath(hub.LogDir);
             foot.Children.Add(updateBar);
-            foreach (var b in new[] { bSettings, bStop, bLogs }) { b.HorizontalAlignment = HorizontalAlignment.Stretch; b.HorizontalContentAlignment = HorizontalAlignment.Left; foot.Children.Add(b); }
+            foreach (var b in new[] { bSettings, bPhone, bUpdate, bStop, bLogs }) { b.HorizontalAlignment = HorizontalAlignment.Stretch; b.HorizontalContentAlignment = HorizontalAlignment.Left; foot.Children.Add(b); }
             DockPanel.SetDock(foot, Dock.Bottom); dock.Children.Add(foot);
             var sep = new Border { Height = 1, Background = V.B("LineBrush"), Margin = new Thickness(14, 0, 14, 0) };
             DockPanel.SetDock(sep, Dock.Bottom); dock.Children.Add(sep);
@@ -532,6 +603,7 @@ namespace AIHub
             ToolTip.SetTip(pauseBtn, "Pause every agent of this project (for example before turning the computer off). Resume continues their work.");
             pauseBtn.Click += (s, e) => TogglePause(hub.Store.ProjectOfChat(chatId));
             DockPanel.SetDock(pauseBtn, Dock.Right); head.Children.Add(pauseBtn);
+            var tools = BuildHeaderTools(); DockPanel.SetDock(tools, Dock.Right); head.Children.Add(tools);
             var titles = new StackPanel();
             chatTitle.FontFamily = V.F("DisplayFont"); chatTitle.FontSize = 20; chatTitle.FontWeight = FontWeight.SemiBold;
             chatSub.FontSize = 12; chatSub.Foreground = V.B("FaintBrush"); chatSub.TextTrimming = TextTrimming.CharacterEllipsis; chatTitle.TextTrimming = TextTrimming.CharacterEllipsis; chatSub.Cursor = V.Hand; chatSub.Margin = new Thickness(0, 2, 0, 0);
@@ -867,7 +939,7 @@ namespace AIHub
             string err;
             var files = attachments.ToList();
             List<Agent> recipients, refs;
-            hub.ParseMentions(text, chatId, out recipients, out refs);
+            if (!hub.ParseMentions(text, chatId, out recipients, out refs)) { Info("No agent is working in this chat. @all only goes to the active agents."); return; }
             if (recipients.Count > 0)
             {
                 // the message opens with @names: those agents get it, whatever the To button says
@@ -935,7 +1007,7 @@ namespace AIHub
                 av.Margin = new Thickness(0, 0, 10, 0); DockPanel.SetDock(av, Dock.Left); row.Children.Add(av);
                 var tx = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
                 tx.Children.Add(V.T(a == null ? "all" : a.Name, 13, "TextBrush", true));
-                tx.Children.Add(V.T(a == null ? "every agent of this chat" : a.KindLabel + "  ·  " + a.Status, 11, "FaintBrush"));
+                tx.Children.Add(V.T(a == null ? "the active agents of this chat (" + hub.AgentsOf(chatId).Count(Hub.ActiveForAll) + ")" : a.KindLabel + "  ·  " + a.Status, 11, "FaintBrush"));
                 row.Children.Add(tx);
                 var pick = a;
                 var b = new Button { Content = row, HorizontalContentAlignment = HorizontalAlignment.Left, HorizontalAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(8, 5, 12, 5), MinWidth = 300, Focusable = false };
@@ -1102,6 +1174,7 @@ namespace AIHub
             if (chatId == null) { emptyState.IsVisible = true; return; }
             var items = hub.Store.ItemsOf(chatId);
             if (focusAgent != null) items = items.Where(i => i.agent == focusAgent || i.to == focusAgent).ToList();
+            if (hub.Cfg.messagesOnly) items = items.Where(i => !HiddenInMessagesOnly(i)).ToList();
             // every item of the chat: the list only builds what is on screen, so there is no need to cut old ones
             var rows = new List<object>();
             foreach (var it in items) { var r = MakeRow(it, false); if (r != null) rows.Add(r); }
@@ -1114,9 +1187,11 @@ namespace AIHub
         void OnItem(string c, ChatItem it)
         {
             NoteForUser(c, it);
+            if (ForUser(it)) OnNoteArrived(c, it);
             if (c != chatId) { UpdateBadges(); return; }
             if (chatUnread.Contains(c)) UpdateBadges();
             if (focusAgent != null && it.agent != focusAgent && it.to != focusAgent) return;
+            if (hub.Cfg.messagesOnly && HiddenInMessagesOnly(it)) return;
             bool atBottom = timeline.AtBottom();
             emptyState.IsVisible = false;
             var row = MakeRow(it, true);
@@ -1832,6 +1907,10 @@ namespace AIHub
             var w = new SettingsWindow(hub.Cfg.Clone());
             if (await w.ShowDialog<bool>(this))
             {
+                // the phone link is not edited in Settings and may have changed while the window was open
+                w.Result.companionRelay = hub.Cfg.companionRelay; w.Result.companionOn = hub.Cfg.companionOn;
+                w.Result.companionLinks = new Dictionary<string, string>(hub.Cfg.companionLinks ?? new Dictionary<string, string>());
+                w.Result.messagesOnly = hub.Cfg.messagesOnly; w.Result.notifSeen = hub.Cfg.notifSeen; w.Result.notifRead = hub.Cfg.notifRead.ToList();
                 try { w.Result.Save(); } catch (Exception ex) { Info("Could not save settings: " + ex.Message); }
                 hub.ApplySettings(w.Result);
                 UpdateStatus();

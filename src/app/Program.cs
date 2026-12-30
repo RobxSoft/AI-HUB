@@ -17,6 +17,7 @@ namespace AIHub
                 if (args[i] == "--data") Util.DataOverride = Path.GetFullPath(args[i + 1]);
                 if (args[i] == "--wait-pid")
                 {
+                    Restarted = true;
                     // a restart: the previous AI Hub is still closing (it frees the port its agents talk to)
                     int pid; if (int.TryParse(args[i + 1], out pid)) try { using (var old = System.Diagnostics.Process.GetProcessById(pid)) old.WaitForExit(30000); } catch { }
                 }
@@ -26,6 +27,9 @@ namespace AIHub
             try { return BuildAvaloniaApp().StartWithClassicDesktopLifetime(args); }
             catch (Exception ex) { Fatal(ex); return 1; }
         }
+
+        /// <summary>This AI Hub was started by the previous one (update or restart): it brings its window forward.</summary>
+        public static bool Restarted;
 
         static string[] StripWait(string[] args)
         {

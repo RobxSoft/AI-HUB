@@ -42,6 +42,14 @@ namespace AIHub
         public string claudeExtraArgs { get; set; }
         public string codexExtraArgs { get; set; }
         public List<ServerConfig> servers { get; set; }
+        // phone companion: the relay this AI Hub connects to, whether it reconnects on launch, and the link it got
+        // from each relay it ever used ("https://relay" -> "hubId.secret"), so switching relays keeps old links
+        public string companionRelay { get; set; }
+        public bool companionOn { get; set; }
+        public Dictionary<string, string> companionLinks { get; set; }
+        public bool messagesOnly { get; set; }       // chat shows only messages (no tool steps, status lines or spawn cards)
+        public string notifSeen { get; set; }        // notifications older than this (ISO time) are read
+        public List<string> notifRead { get; set; }  // notifications opened since then ("chatId:itemId")
 
         public Settings()
         {
@@ -98,6 +106,10 @@ namespace AIHub
             // acceptEdits refuses every non read-only shell command in -p runs (node, blender...): move the old default to auto once
             if (permVersion < 1) { if (claudePermissionMode == "acceptEdits") claudePermissionMode = "auto"; permVersion = 1; }
             if (string.IsNullOrWhiteSpace(codexSandbox)) codexSandbox = "workspace-write";
+            if (companionLinks == null) companionLinks = new Dictionary<string, string>();
+            if (companionRelay == null) companionRelay = "";
+            if (notifRead == null) notifRead = new List<string>();
+            if (string.IsNullOrEmpty(notifSeen)) notifSeen = DateTime.Now.ToString("o");
             foreach (var sv in servers) { if (sv.args == null) sv.args = new List<string>(); if (sv.env == null) sv.env = new Dictionary<string, string>(); if (string.IsNullOrEmpty(sv.type)) sv.type = "stdio"; }
         }
 

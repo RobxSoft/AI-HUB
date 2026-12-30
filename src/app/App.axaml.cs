@@ -26,6 +26,8 @@ namespace AIHub
                     if (!File.Exists(Settings.FilePath)) { try { st.Save(); } catch { } }
                     var hub = HubInstance = new Hub(st);
                     hub.Start();
+                    hub.Companion = new Companion(hub);
+                    hub.Companion.Resume();
                     Dispatcher.UIThread.UnhandledException += (o, e) => { hub.Log("UI error: " + e.Exception); e.Handled = true; };
                     desktop.MainWindow = new MainWindow(hub);
                     desktop.Exit += (o, e) => hub.Shutdown();

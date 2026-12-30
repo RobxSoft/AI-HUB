@@ -81,6 +81,8 @@ namespace AIHub
         public event Action<List<int>> MessagesRead;              // these message ids left an inbox (delivered to the agent)
         public readonly string SessionTag = Guid.NewGuid().ToString("N").Substring(0, 10);   // message ids are only unique within one launch
         public event Action<string, string> UiCommand;   // local API -> window (focus agent, preview file)
+        public void RaiseUi(string op, string arg) { var h = UiCommand; if (h != null) h(op, arg); }
+        public Companion Companion;   // phone link through a relay (null until the window starts it)
         public readonly Store Store;
 
         static readonly string[] ImageExt = { ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp" };
@@ -479,10 +481,13 @@ namespace AIHub
         }
 
         // "@A @B do this, ask @C" => recipients A and B (the mentions that open the message), C is a reference.
-        // "@all" at the start = every agent of the chat.
-        public void ParseMentions(string text, string chatId, out List<Agent> recipients, out List<Agent> refs)
+        // "@all" at the start = every ACTIVE agent of the chat (working, queued, starting or paused; owner, 30 Dec).
+        // Returns false when the message used @all but no agent of the chat is active.
+        public static bool ActiveForAll(Agent a) { return a.Status == "running" || a.Status == "queued" || a.Status == "starting" || a.Status == "paused"; }
+        public bool ParseMentions(string text, string chatId, out List<Agent> recipients, out List<Agent> refs)
         {
             recipients = new List<Agent>(); refs = new List<Agent>();
+            bool usedAll = false;
             var all = Agents;
             Func<string, Agent> find = n => all.FirstOrDefault(a => a.ChatId == chatId && a.Name.Equals(n, StringComparison.OrdinalIgnoreCase))
                                          ?? all.FirstOrDefault(a => a.Name.Equals(n, StringComparison.OrdinalIgnoreCase));
@@ -493,7 +498,7 @@ namespace AIHub
                 foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(lead.Value, @"@([\w.-]+)"))
                 {
                     var n = m.Groups[1].Value;
-                    if (n.Equals("all", StringComparison.OrdinalIgnoreCase)) { foreach (var a in all.Where(x => x.ChatId == chatId)) if (!recipients.Contains(a)) recipients.Add(a); leadEnd = m.Index + m.Length; continue; }
+                    if (n.Equals("all", StringComparison.OrdinalIgnoreCase)) { usedAll = true; foreach (var a in all.Where(x => x.ChatId == chatId && ActiveForAll(x))) if (!recipients.Contains(a)) recipients.Add(a); leadEnd = m.Index + m.Length; continue; }
                     var f = find(n); if (f == null) break;
                     if (!recipients.Contains(f)) recipients.Add(f);
                     leadEnd = m.Index + m.Length;
@@ -505,6 +510,7 @@ namespace AIHub
                 var f = find(m.Groups[1].Value.TrimEnd('.', '-'));
                 if (f != null && !refs.Contains(f)) refs.Add(f);
             }
+            return !(usedAll && recipients.Count == 0);
         }
 
         public string RefsNote(List<Agent> refs, Agent forAgent, string chatId)

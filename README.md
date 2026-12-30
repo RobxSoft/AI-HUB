@@ -151,6 +151,36 @@ The agents only see the hub. Your own Claude Code MCP servers are not loaded (`-
 `~/.codex/config.toml` is not read (`--ignore-user-config`; the Codex login is still used). Nothing in your
 Claude or Codex configuration is modified.
 
+## Your chats on your phone (relay)
+
+Follow and answer your chats from your phone, from anywhere, while the PC is on. AI Hub connects out to a
+relay server; the phone opens the same address. Nothing is opened on the PC or the router.
+
+1. In AI Hub, click **Phone** (sidebar), enter the relay address and press **Connect**. It checks the relay,
+   then links this AI Hub to it.
+2. Press **Link a phone**: a 6-digit code shows for 5 minutes.
+3. On the iPhone, open the relay address in Safari, tap Share > **Add to Home Screen**, open **AI Hub** from the
+   Home Screen and enter the code. The phone stays linked until it is removed in the Phone window.
+
+The phone lists projects and chats with live agent status, shows each chat live (pictures included), sends
+messages (to the agent picked in "To", or `@name`), pauses and resumes projects, and has **Send now** and
+**Cancel** on messages not read yet. When AI Hub is closed it shows "PC offline".
+
+One relay serves many AI Hubs (each friend connects their own AI Hub and links their own phone), and AI Hub
+remembers its link with every relay it used, so switching between relays keeps them.
+
+**Running a relay** (`relay/`, Node 18+, no dependencies). On an Ubuntu/Debian server whose domain name points at
+it (an OVH VPS name such as `vps-xxxx.vps.ovh.net` works):
+
+```bash
+git clone <this repo> && cd AI-HUB/relay
+sudo ./install.sh your.domain.example
+```
+
+It installs the relay as the `aihub-relay` service on 127.0.0.1:4100 (data in `/var/lib/aihub-relay`), adds an
+nginx site for that domain with a free Let's Encrypt certificate, and leaves other nginx sites alone. Run it
+again to update. Traffic is HTTPS; the relay stores only hashed keys, never chat content.
+
 ## Install
 
 Needs git and the [.NET 10 SDK](https://dotnet.microsoft.com/download).

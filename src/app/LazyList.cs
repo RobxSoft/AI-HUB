@@ -50,6 +50,26 @@ namespace AIHub
         public void ScrollToFraction(double f) { Scroller.Offset = new Vector(Scroller.Offset.X, Math.Max(0, Math.Min(1, f)) * Scrollable); }
         public void ScrollTo(double y) { Scroller.Offset = new Vector(Scroller.Offset.X, y); }
 
+        /// <summary>Brings a row into view (about a third from the top), then hands its container to <paramref name="then"/>.</summary>
+        public void ScrollToRowLater(int index, Action<Control> then = null)
+        {
+            Action step = null; int left = 4;
+            step = () =>
+            {
+                if (index < 0 || index >= Rows.Count) return;
+                try { items.ScrollIntoView(index); } catch { }
+                var c = items.ContainerFromIndex(index);
+                if (--left > 0) { Dispatcher.UIThread.Post(step, DispatcherPriority.Background); return; }
+                if (c != null)
+                {
+                    var p = c.TranslatePoint(new Point(0, 0), items);
+                    if (p.HasValue) Scroller.Offset = new Vector(Scroller.Offset.X, Math.Max(0, Math.Min(Scrollable, p.Value.Y + items.Margin.Top - Scroller.Viewport.Height / 3)));
+                }
+                if (then != null) Dispatcher.UIThread.Post(() => then(items.ContainerFromIndex(index)), DispatcherPriority.Background);
+            };
+            Dispatcher.UIThread.Post(step, DispatcherPriority.Background);
+        }
+
         public void ScrollToEndLater()
         {
             // a few passes: the first realizes the last rows with estimated heights, the next ones land on the real end
