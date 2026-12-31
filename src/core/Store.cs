@@ -51,6 +51,11 @@ namespace AIHub
         public string lastResult { get; set; }
         public string model { get; set; }
         public string effort { get; set; }
+        public TokenCount tokens { get; set; }
+        public bool tokScanned { get; set; }
+        public int brief { get; set; }
+        public TokenCount codexLast { get; set; }
+        public string codexThread { get; set; }
         // kept only while the agent is paused, so a pause survives a restart of AI Hub (computer turned off)
         public bool resumePending { get; set; }   // its work was cut or waiting when it was paused: Resume restarts it
         public string pendingPrompt { get; set; } // first-run prompt of an agent paused before it ever ran
@@ -73,7 +78,8 @@ namespace AIHub
     {
         public List<ChatItem> items { get; set; }
         public List<AgentRecord> agents { get; set; }
-        public ChatFile() { items = new List<ChatItem>(); agents = new List<AgentRecord>(); }
+        public List<TodoItem> todos { get; set; }
+        public ChatFile() { items = new List<ChatItem>(); agents = new List<AgentRecord>(); todos = new List<TodoItem>(); }
     }
 
     /// <summary>Projects, chats and chat timelines, saved under %APPDATA%\AI-Hub.</summary>
@@ -83,6 +89,7 @@ namespace AIHub
         public List<Project> Projects = new List<Project>();
         public readonly Dictionary<string, List<ChatItem>> Items = new Dictionary<string, List<ChatItem>>();
         public readonly Dictionary<string, List<AgentRecord>> LoadedAgents = new Dictionary<string, List<AgentRecord>>();
+        public readonly Dictionary<string, List<TodoItem>> Todos = new Dictionary<string, List<TodoItem>>();   // see Todos.cs
         readonly HashSet<string> dirty = new HashSet<string>();
         bool projectsDirty;
         int nextItemId = 1;
@@ -111,6 +118,7 @@ namespace AIHub
                     if (cf == null) cf = new ChatFile();
                     Items[c.id] = cf.items ?? new List<ChatItem>();
                     LoadedAgents[c.id] = cf.agents ?? new List<AgentRecord>();
+                    Todos[c.id] = (cf.todos ?? new List<TodoItem>()).Where(t => t != null).ToList();
                     foreach (var it in Items[c.id]) { if (it.files == null) it.files = new List<string>(); nextItemId = Math.Max(nextItemId, it.id + 1); }
                 }
             }
@@ -147,7 +155,7 @@ namespace AIHub
                 var p = Projects.FirstOrDefault(x => x.id == projectId); if (p == null) return null;
                 var c = new ChatInfo { id = NewId(), name = name, created = DateTime.Now.ToString("o") };
                 p.chats.Add(c);
-                Items[c.id] = new List<ChatItem>();
+                Items[c.id] = new List<ChatItem>(); Todos[c.id] = new List<TodoItem>();
                 LoadedAgents[c.id] = new List<AgentRecord>();
                 projectsDirty = true; dirty.Add(c.id);
                 return c;
@@ -172,7 +180,7 @@ namespace AIHub
             lock (L)
             {
                 foreach (var p in Projects) p.chats.RemoveAll(c => c.id == chatId);
-                Items.Remove(chatId); LoadedAgents.Remove(chatId); dirty.Remove(chatId);
+                Items.Remove(chatId); LoadedAgents.Remove(chatId); Todos.Remove(chatId); dirty.Remove(chatId);
                 projectsDirty = true;
             }
             try { File.Delete(ChatFilePath(chatId)); } catch { }
@@ -242,7 +250,8 @@ namespace AIHub
                 lock (L)
                 {
                     List<ChatItem> items; if (!Items.TryGetValue(id, out items)) continue;
-                    cf = new ChatFile { items = items.ToList() };
+                    List<TodoItem> td; Todos.TryGetValue(id, out td);
+                    cf = new ChatFile { items = items.ToList(), todos = td != null ? td.ToList() : new List<TodoItem>() };
                 }
                 cf.agents = AgentSnapshot != null ? AgentSnapshot(id) : new List<AgentRecord>();
                 File.WriteAllText(ChatFilePath(id), J.Str(cf), new UTF8Encoding(false));

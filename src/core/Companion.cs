@@ -45,6 +45,8 @@ namespace AIHub
             hub.AgentChanged += OnAgent;
             flushTimer = new Timer(_ => Flush(), null, 400, 400);
             Notes.Changed += () => { lock (Q) notesDirty = true; };
+            Todos.Changed += chat => { lock (Q) todosDirty.Add(chat); };
+            Usage.Changed += () => { lock (Q) usageDirty = true; };
             foreach (var a in hub.Agents) knownAgents.Add(a.Name);
         }
 
@@ -316,8 +318,15 @@ namespace AIHub
             List<object> batch;
             lock (Q)
             {
-                if (Status != "online" || phonesLive <= 0) { outbox.Clear(); agentEvents.Clear(); notesDirty = false; return; }
-                if (outbox.Count == 0 && agentEvents.Count == 0 && !overviewDirty && !notesDirty) return;
+                if (Status != "online" || phonesLive <= 0) { outbox.Clear(); agentEvents.Clear(); notesDirty = false; todosDirty.Clear(); usageDirty = false; return; }
+                if (outbox.Count == 0 && agentEvents.Count == 0 && !overviewDirty && !notesDirty && todosDirty.Count == 0 && !usageDirty) return;
+                foreach (var chat in todosDirty)
+                {
+                    DateTime t;
+                    if (watched.TryGetValue(chat, out t) && (DateTime.UtcNow - t).TotalMinutes <= 30) outbox.Add(TodosEvent(chat));
+                }
+                todosDirty.Clear();
+                if (usageDirty) { outbox.Add(J.D("k", "usage", "usage", Usage.Json())); usageDirty = false; }
                 batch = agentEvents.Values.Concat(outbox).ToList();
                 if (overviewDirty) batch.Add(J.D("k", "overview"));
                 if (notesDirty) batch.Add(J.D("k", "notesChanged"));
@@ -360,6 +369,31 @@ namespace AIHub
                 case "notesAllRead":
                     Notes.MarkAllRead(hub);
                     return J.D("ok", true, "unread", 0);
+                case "todos": { var ch = J.S_(a, "chat"); if (Store.Chat(ch) == null) throw new Exception("No such chat."); lock (Q) watched[ch] = DateTime.UtcNow; return TodosEvent(ch); }
+                case "todoAdd":
+                    {
+                        var ch = J.S_(a, "chat"); string err; int parent = J.I(a, "parent", 0);
+                        if (Store.Chat(ch) == null) throw new Exception("No such chat.");
+                        if (parent != 0) Todos.Add(ch, J.S_(a, "text"), parent, null, "", "user", out err);
+                        else hub.GiveTask(ch, J.S_(a, "text"), out err);
+                        if (err != null) throw new Exception(err);
+                        return TodosEvent(ch);
+                    }
+                case "todoSet":
+                    {
+                        var ch = J.S_(a, "chat"); string err;
+                        Todos.Update(ch, J.I(a, "id", 0), J.S_(a, "status"), null, null, null, null, out err);
+                        if (err != null) throw new Exception(err);
+                        return TodosEvent(ch);
+                    }
+                case "todoRemove":
+                    {
+                        var ch = J.S_(a, "chat"); string err;
+                        Todos.Remove(ch, J.I(a, "id", 0), out err);
+                        if (err != null) throw new Exception(err);
+                        return TodosEvent(ch);
+                    }
+                case "todosClear": { var ch = J.S_(a, "chat"); Todos.ClearFinished(ch); return TodosEvent(ch); }
                 case "file": return FileData(J.S_(a, "chat"), J.I(a, "item", 0), J.I(a, "i", 0), J.B(a, "full", false));
                 case "send":
                     {
@@ -406,6 +440,15 @@ namespace AIHub
 
         Store Store { get { return hub.Store; } }
 
+        readonly HashSet<string> todosDirty = new HashSet<string>();
+        bool usageDirty;
+
+        object TodosEvent(string chat)
+        {
+            var main = hub.MainAgentOf(chat);
+            return J.D("k", "todos", "chat", chat, "items", Todos.Json(chat), "main", main != null ? main.Name : null);
+        }
+
         object Overview()
         {
             var agents = hub.Agents;
@@ -413,7 +456,8 @@ namespace AIHub
             return J.D(
                 "hubName", HubName,
                 "projects", projects.Select(p => (object)J.D("id", p.id, "name", p.name, "paused", p.paused,
-                    "chats", p.chats.Select(c => (object)J.D("id", c.id, "name", c.name, "last", LastTime(c.id))).ToArray())).ToArray(),
+                    "chats", p.chats.Select(c => (object)J.D("id", c.id, "name", c.name, "last", LastTime(c.id), "tasks", Todos.OpenCount(c.id))).ToArray())).ToArray(),
+                "usage", Usage.Json(),
                 "agents", agents.Select(x => AgentJson(x)).ToArray(),
                 "unreadNotes", Notes.UnreadCount(hub));
         }
@@ -426,7 +470,7 @@ namespace AIHub
 
         static object AgentJson(Agent x)
         {
-            return J.D("name", x.Name, "chat", x.ChatId, "kind", x.Kind, "model", x.ModelLabel, "status", x.Status, "parent", x.Parent, "depth", x.Depth);
+            return J.D("name", x.Name, "chat", x.ChatId, "kind", x.Kind, "model", x.ModelLabel, "status", x.Status, "parent", x.Parent, "depth", x.Depth, "tokens", Tokens.Of(x).Total);
         }
 
         string ChatName(string chatId) { var c = Store.Chat(chatId); return c != null ? c.name : ""; }

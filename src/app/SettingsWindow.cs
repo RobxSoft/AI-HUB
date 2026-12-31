@@ -21,6 +21,8 @@ namespace AIHub
         readonly CheckBox sSingle = new CheckBox(), sEnabled = new CheckBox(), cUpdates = new CheckBox();
         readonly StackPanel serverForm = new StackPanel();
         readonly TextBox nConc = new TextBox(), nDepth = new TextBox(), nAgents = new TextBox(), nPair = new TextBox();
+        readonly CheckBox cPairTotal = new CheckBox();
+        readonly TextBox nCompClaude = new TextBox(), nCompGpt = new TextBox(), nToolOut = new TextBox();
         readonly ComboBox cPerm = new ComboBox(), cSandbox = new ComboBox();
         readonly TextBox tRoot = new TextBox(), tClaude = new TextBox(), tCodex = new TextBox(), tClaudeModel = new TextBox(), tCodexModel = new TextBox(), tClaudeExtra = new TextBox(), tCodexExtra = new TextBox();
         bool loading;
@@ -92,8 +94,19 @@ namespace AIHub
             page.Children.Add(Section("Agents and safety limits", "Limits stop runaway spawning and endless back-and-forth between AIs."));
             var lim = Grid4();
             Put(lim, 0, "Max agents running at once", nConc, "Max spawn depth (helpers of helpers)", nDepth);
-            Put(lim, 1, "Max agents per chat (per session)", nAgents, "Max messages between two agents", nPair);
+            Put(lim, 1, "Max agents per chat (per session)", nAgents, "Max messages between two agents (per prompt)", nPair);
             page.Children.Add(lim);
+            cPairTotal.Content = "Count messages between two agents over the whole session instead of per prompt"; cPairTotal.Margin = new Thickness(0, 0, 0, 8);
+            ToolTip.SetTip(cPairTotal, "Off: the count starts again each time you send a message. On: it adds up until AI Hub restarts.");
+            page.Children.Add(cPairTotal);
+            var tok = new Grid { ColumnDefinitions = new ColumnDefinitions("*,16,*"), Margin = new Thickness(0, 4, 0, 0) };
+            Put(tok, 0, "Claude: compact its memory at (k tokens)", nCompClaude, "GPT: compact its memory at (k tokens)", nCompGpt);
+            page.Children.Add(tok);
+            var tok2 = new Grid { ColumnDefinitions = new ColumnDefinitions("*,16,*") };
+            tok2.Children.Add(Field("Longest command output an agent keeps (characters)", nToolOut, null));
+            page.Children.Add(tok2);
+            var tokHint = V.Wrap("Every step of an agent sends its whole conversation again, so a smaller memory and shorter outputs cost fewer tokens. Leave empty to use the CLI's own default.", 11.5, "FaintBrush");
+            tokHint.Margin = new Thickness(0, 0, 0, 8); page.Children.Add(tokHint);
 
             // ---- CLIs
             page.Children.Add(Section("Claude and GPT", "Permissions decide what agents may do on your computer without asking."));
@@ -124,6 +137,8 @@ namespace AIHub
             tRoot.Text = s.workDir; tClaude.Text = s.claudePath; tCodex.Text = s.codexPath; tClaudeModel.Text = s.claudeModel; tCodexModel.Text = s.codexModel;
             tClaudeExtra.Text = s.claudeExtraArgs; tCodexExtra.Text = s.codexExtraArgs;
             cUpdates.IsChecked = !s.skipUpdateCheck;
+            cPairTotal.IsChecked = s.pairLimitTotal;
+            nCompClaude.Text = s.claudeCompactAt > 0 ? (s.claudeCompactAt / 1000).ToString() : ""; nCompGpt.Text = s.codexCompactAt > 0 ? (s.codexCompactAt / 1000).ToString() : ""; nToolOut.Text = s.toolOutputChars > 0 ? s.toolOutputChars.ToString() : "";
 
             servers.SelectionChanged += (o, e) => LoadServer();
             foreach (var t in new[] { sName, sCommand, sArgs, sUrl, sEnv }) t.TextChanged += (o, e) => SaveServer();
@@ -148,6 +163,9 @@ namespace AIHub
                 Result.claudeModel = Tx(tClaudeModel); Result.codexModel = Tx(tCodexModel);
                 Result.claudeExtraArgs = Tx(tClaudeExtra); Result.codexExtraArgs = Tx(tCodexExtra);
                 Result.skipUpdateCheck = cUpdates.IsChecked != true;
+                Result.pairLimitTotal = cPairTotal.IsChecked == true;
+                Func<string, int, int, int> num = (t, mul, min) => { int v; return int.TryParse((t ?? "").Trim(), out v) && v > 0 ? Math.Max(min, v * mul) : -1; };
+                Result.claudeCompactAt = num(nCompClaude.Text, 1000, 40000); Result.codexCompactAt = num(nCompGpt.Text, 1000, 40000); Result.toolOutputChars = num(nToolOut.Text, 1, 2000);
                 Result.Fill();
                 Close(true);
             };

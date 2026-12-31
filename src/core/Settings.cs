@@ -27,6 +27,9 @@ namespace AIHub
         public int maxDepth { get; set; }
         public int maxAgents { get; set; }
         public int maxMessagesPerPair { get; set; }
+        public int claudeCompactAt { get; set; }   // Claude Code compacts its conversation near this many tokens (negative = its own default)
+        public int codexCompactAt { get; set; }    // Codex: model_auto_compact_token_limit (negative = its default)
+        public int toolOutputChars { get; set; }   // longest command output kept in an agent's context (negative = the CLI default)
         public int port { get; set; }                 // 0 = pick a free port
         public string workDir { get; set; }
         public string claudePath { get; set; }
@@ -49,11 +52,13 @@ namespace AIHub
         public Dictionary<string, string> companionLinks { get; set; }
         public bool messagesOnly { get; set; }       // chat shows only messages (no tool steps, status lines or spawn cards)
         public string notifSeen { get; set; }        // notifications older than this (ISO time) are read
-        public List<string> notifRead { get; set; }  // notifications opened since then ("chatId:itemId")
+        public List<string> notifRead { get; set; }
+        public bool pairLimitTotal { get; set; }     // false (default) = the limit between two agents starts again at each message of the user
+        public string usageCache { get; set; }       // last plan usage readings (Usage.cs)  // notifications opened since then ("chatId:itemId")
 
         public Settings()
         {
-            maxConcurrent = 4; maxDepth = 2; maxAgents = 12; maxMessagesPerPair = 12; port = 0;
+            maxConcurrent = 4; maxDepth = 2; maxAgents = 12; maxMessagesPerPair = 12; port = 0; claudeCompactAt = 160000; codexCompactAt = 160000; toolOutputChars = 12000;
             workDir = ""; claudePath = ""; codexPath = "";
             claudePermissionMode = "auto"; codexSandbox = "workspace-write";
             claudeModel = ""; codexModel = ""; claudeExtraArgs = ""; codexExtraArgs = "";
@@ -90,6 +95,10 @@ namespace AIHub
             if (maxDepth < 0) maxDepth = 0;
             if (maxAgents < 1) maxAgents = 1;
             if (maxMessagesPerPair < 1) maxMessagesPerPair = 1;
+            // token limits: 0 (not set yet) = the hub default, negative = leave it to the CLI
+            if (claudeCompactAt == 0) claudeCompactAt = 160000;
+            if (codexCompactAt == 0) codexCompactAt = 160000;
+            if (toolOutputChars == 0) toolOutputChars = 12000;
             if (string.IsNullOrWhiteSpace(workDir))
                 workDir = Path.Combine(Util.DocumentsDir, "AI-Hub", "projects");
             if (string.IsNullOrWhiteSpace(claudePath))

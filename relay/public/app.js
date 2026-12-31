@@ -25,6 +25,10 @@ const state = {
     unread: 0,                       // messages for you not read yet
     notes: null,                     // the notifications list (when open)
     to: {},                          // chat id -> agent name
+    todos: {},                       // chat id -> {items, main}: the chat's task list
+    usage: [],                       // plan usage windows [{provider, label, used, reset}]
+    taskOpen: 0,                     // task whose actions are shown
+    taskParent: 0,                   // "Add a sub task" picked on this task
 };
 
 // ---------------------------------------------------------------------------------------------- dom helpers
@@ -194,7 +198,9 @@ async function refresh() {
         state.overview = await rpc("overview");
         state.hubName = state.overview.hubName || state.hubName;
         state.unread = state.overview.unreadNotes || 0;
+        state.usage = state.overview.usage || [];
         if (state.view.name === "chat") await loadChat(state.view.chat, true, state.view.around);
+        if (state.view.name === "tasks") await loadTodos(state.view.chat);
         if (state.view.name === "notes") await loadNotes();
     } catch (e) { toast(e.message); }
     render();
@@ -214,12 +220,20 @@ function onHubEvent(ev) {
         scheduleRender();
     } else if (ev.k === "overview") {
         clearTimeout(overviewTimer);
-        overviewTimer = setTimeout(async () => { try { state.overview = await rpc("overview"); scheduleRender(); } catch { } }, 300);
+        overviewTimer = setTimeout(async () => { try { state.overview = await rpc("overview"); state.usage = state.overview.usage || []; scheduleRender(); } catch { } }, 300);
     } else if ((ev.k === "item" || ev.k === "itemChanged") && state.chat && ev.chat === state.chat.id) {
         const items = state.chat.items;
         const i = items.findIndex((x) => x.id === ev.item.id);
         if (i >= 0) items[i] = ev.item; else items.push(ev.item);
         if (state.view.name === "chat") appendOrUpdate(ev.item, i < 0);
+    }
+    if (ev.k === "todos") {
+        state.todos[ev.chat] = { items: ev.items, main: ev.main };
+        setTaskCount(ev.chat, ev.items.filter((t) => t.depth === 0 && isOpenTask(t)).length);
+        if (state.view.name === "tasks" && state.view.chat === ev.chat) render();
+    } else if (ev.k === "usage") {
+        state.usage = ev.usage || [];
+        if (state.view.name === "home") render();
     }
     if (ev.k === "note") {
         const here = state.view.name === "chat" && state.chat && state.chat.id === ev.chat && $timeline && $timeline.scrollHeight - $timeline.scrollTop - $timeline.clientHeight < 120 && document.visibilityState === "visible";
@@ -249,6 +263,7 @@ function render() {
     if (state.view.name === "chat") return renderChat();
     if (state.view.name === "settings") return renderSettings();
     if (state.view.name === "notes") return renderNotes();
+    if (state.view.name === "tasks") return renderTasks();
     renderHome();
 }
 
@@ -257,13 +272,13 @@ function bar(title, left, right) {
     $bar = h("div", { class: "bar" }, left, h("h1", { text: title }), right);
     return $bar;
 }
-function onlineBadge() {
-    const on = state.online;
-    return h("span", { class: "status" }, h("span", { class: "dot " + (on ? "online" : "offline") }), on ? "PC online" : state.connected ? "PC offline" : "Connecting…");
+function onlineBadge(compact) {
+    const on = state.online, label = on ? "PC online" : state.connected ? "PC offline" : "Connecting…";
+    return h("span", { class: "status" + (compact ? " compact" : ""), title: label, "aria-label": label }, h("span", { class: "dot " + (on ? "online" : "offline") }), compact ? null : label);
 }
 function renderBar() {
     const s = $app.querySelector(".bar .status");
-    if (s) s.replaceWith(onlineBadge());
+    if (s) s.replaceWith(onlineBadge(s.classList.contains("compact")));
     const b = $app.querySelector(".banner");
     const want = state.token && !state.online;
     if (want && !b && $bar) $bar.after(h("div", { class: "banner", text: state.connected ? "Your PC is offline: AI Hub is closed or the PC is asleep." : "Connecting to the relay…" }));
@@ -316,13 +331,14 @@ function renderHome() {
     renderBar();
     const ov = state.overview;
     if (!ov) { list.append(h("div", { class: "empty", text: state.online ? "Loading…" : "Your chats show here when the PC is online." })); return; }
+    if (state.usage.length) list.append(usageBlock());
     for (const p of ov.projects) {
         list.append(h("div", { class: "section" }, h("span", { text: p.name }), p.paused ? h("span", { class: "status" }, h("span", { class: "dot paused" }), "paused") : null,
             h("span", { class: "grow" }),
             h("button", { text: p.paused ? "Resume" : "Pause", onclick: () => pauseProject(p) })));
         for (const c of p.chats) {
             const info = chatInfo(c);
-            const meta = info.running ? info.running + " working" : info.queued ? info.queued + " waiting" : c.last ? ago(c.last) : "";
+            const meta = (c.tasks ? c.tasks + (c.tasks === 1 ? " task · " : " tasks · ") : "") + (info.running ? info.running + " working" : info.queued ? info.queued + " waiting" : c.last ? ago(c.last) : "");
             list.append(h("button", { class: "row", onclick: () => go({ name: "chat", chat: c.id }) },
                 h("span", { class: "dot " + (info.running ? "running" : info.queued ? "queued" : p.paused ? "paused" : "") }),
                 h("span", { class: "name", text: c.name }),
@@ -368,6 +384,7 @@ function go(view) {
             if (view.around) jumpTo(view.around);
         });
     } else if (view.name === "notes") { state.chat = null; render(); loadNotes(); }
+    else if (view.name === "tasks") { state.taskOpen = 0; state.taskParent = 0; render(); loadTodos(view.chat); }
     else { state.chat = null; render(); }
 }
 window.addEventListener("popstate", () => { if (state.view.name !== "home") go({ name: "home" }); });
@@ -387,7 +404,7 @@ function renderChat() {
     const c = state.chat;
     const ovChat = state.overview?.projects.flatMap((p) => p.chats.map((x) => ({ ...x, project: p }))).find((x) => x.id === state.view.chat);
     const title = c?.name || ovChat?.name || "Chat";
-    $app.append(bar(title, h("button", { class: "back", text: "‹", onclick: () => go({ name: "home" }) }), h("span", { class: "baracts" }, onlineBadge(), bell())));
+    $app.append(bar(title, h("button", { class: "back", text: "‹", onclick: () => go({ name: "home" }) }), h("span", { class: "baracts" }, onlineBadge(true), tasksButton(state.view.chat), bell())));
     renderBar();
     $agents = h("div", { class: "agents" });
     $timeline = h("div", { class: "timeline" });
@@ -411,9 +428,11 @@ function renderAgents() {
         h("button", { class: "chip toggle" + (state.messagesOnly ? " on" : ""), onclick: () => { setMessagesOnly(!state.messagesOnly); render(); } }, state.messagesOnly ? "✓ Messages only" : "Messages only"),
         all.length ? h("span", { class: "segs" }, sw("working", "Working " + working.length), sw("all", "All " + all.length)) : null,
         ...shown.map((a) => h("button", { class: "chip" + (a.name === to ? " on" : ""), onclick: () => { state.to[state.chat.id] = a.name; renderAgents(); syncTo(); } },
-            h("span", { class: "dot " + a.status }), a.name)),
+            h("span", { class: "dot " + a.status }), a.name, a.tokens ? h("span", { class: "tok", text: shortTok(a.tokens) }) : null)),
+        all.some((a) => a.tokens) ? h("span", { class: "none", text: "Chat: " + shortTok(all.reduce((n, a) => n + (a.tokens || 0), 0)) + " tokens" }) : null,
         all.length && state.agentMode === "working" && !working.length ? h("span", { class: "none", text: "No agent is working" }) : null);
 }
+const shortTok = (n) => n >= 1e9 ? (n / 1e9).toFixed(n >= 1e10 ? 0 : 1) + "B" : n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + "M" : n >= 1e3 ? (n / 1e3).toFixed(n >= 1e4 ? 0 : 1) + "k" : String(n);
 function setMessagesOnly(on) { state.messagesOnly = on; localStorage.setItem("aihub.msgonly", on ? "1" : "0"); }
 
 function currentTo() {
@@ -627,8 +646,105 @@ function banner(ev) {
     bannerTimer = setTimeout(() => b.remove(), 6000);
 }
 
+// ---------------------------------------------------------------------------------------------- tasks
+const isOpenTask = (t) => t.status === "todo" || t.status === "doing" || t.status === "blocked";
+function chatTaskCount(chat) {
+    const t = state.todos[chat];
+    if (t) return t.items.filter((x) => x.depth === 0 && isOpenTask(x)).length;
+    for (const p of state.overview?.projects || []) for (const c of p.chats) if (c.id === chat) return c.tasks || 0;
+    return 0;
+}
+function setTaskCount(chat, n) {
+    for (const p of state.overview?.projects || []) for (const c of p.chats) if (c.id === chat) c.tasks = n;
+    for (const b of document.querySelectorAll(".tasksbtn[data-chat=\"" + chat + "\"] .count")) { b.textContent = n; b.style.display = n ? "" : "none"; }
+}
+function tasksButton(chat) {
+    const n = chatTaskCount(chat);
+    return h("button", { class: "tasksbtn", "data-chat": chat, "aria-label": "Tasks", onclick: () => go({ name: "tasks", chat }) },
+        "Tasks", h("span", { class: "count", text: String(n), style: n ? null : "display:none" }));
+}
+async function loadTodos(chat) {
+    if (!state.online) return render();
+    try { const r = await rpc("todos", { chat }); state.todos[chat] = { items: r.items, main: r.main }; setTaskCount(chat, r.items.filter((t) => t.depth === 0 && isOpenTask(t)).length); }
+    catch (e) { toast(e.message); }
+    if (state.view.name === "tasks" && state.view.chat === chat) render();
+}
+async function todoCall(op, args) {
+    try { const r = await rpc(op, { chat: state.view.chat, ...args }); state.todos[state.view.chat] = { items: r.items, main: r.main }; render(); return true; }
+    catch (e) { toast(e.message); return false; }
+}
+const GLYPH = { todo: "○", doing: "◐", done: "✓", blocked: "!", skipped: "–" };
+function renderTasks() {
+    const chat = state.view.chat;
+    const ovChat = state.overview?.projects.flatMap((p) => p.chats).find((x) => x.id === chat);
+    const data = state.todos[chat];
+    const anyDone = data?.items.some((t) => t.depth === 0 && !isOpenTask(t));
+    $app.append(bar("Tasks · " + (ovChat?.name || "Chat"), h("button", { class: "back", text: "‹", onclick: () => go({ name: "chat", chat }) }),
+        anyDone ? h("button", { class: "act", text: "Clear done", onclick: () => todoCall("todosClear", {}) }) : null));
+    renderBar();
+    const list = h("div", { class: "scroll tasks" });
+    $app.append(list);
+    if (!data) list.append(h("div", { class: "empty", text: state.online ? "Loading…" : "Shows when the PC is online." }));
+    else if (!data.items.length) list.append(h("div", { class: "empty", text: "No tasks yet. A task you give this chat lands here, and its agents split it into sub tasks and mark their progress live." }));
+    else for (const t of data.items) list.append(taskRow(t));
+    // add box
+    const parent = state.taskParent && data?.items.find((t) => t.id === state.taskParent);
+    const ta = h("textarea", { rows: "1", placeholder: parent ? "Sub task of #" + parent.id + "…" : "Give this chat a task…", enterkeyhint: "send" });
+    const btn = h("button", { class: "send", text: "+", disabled: true, "aria-label": "Add task" });
+    const grow = () => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, 140) + "px"; btn.disabled = !ta.value.trim(); };
+    ta.addEventListener("input", grow);
+    const submit = async () => {
+        const text = ta.value.trim(); if (!text) return;
+        btn.disabled = true;
+        if (await todoCall("todoAdd", { text, parent: parent ? parent.id : 0 })) { state.taskParent = 0; }
+        else btn.disabled = false;
+    };
+    btn.addEventListener("click", submit);
+    ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
+    const hint = parent ? h("button", { class: "taskhint", onclick: () => { state.taskParent = 0; render(); } }, "Sub task of #" + parent.id + " " + parent.title + "  ✕")
+        : h("div", { class: "taskhint", text: data?.main ? "Sent to " + data.main + ", the chat's main agent." : "No agent in this chat yet: the task waits in the list." });
+    $app.append(h("div", { class: "composer" }, hint, h("div", { class: "inrow" }, ta, btn)));
+    if (parent) setTimeout(() => ta.focus(), 50);
+}
+function taskRow(t) {
+    const open = state.taskOpen === t.id;
+    const showBar = (t.progress > 0 || t.kids > 0) && t.status !== "done" && t.status !== "skipped";
+    const row = h("div", { class: "task " + t.status + (t.depth === 0 ? " top" : "") + (open ? " open" : ""), style: "padding-left:" + (14 + Math.min(t.depth, 6) * 18) + "px" },
+        h("button", { class: "glyph", "aria-label": "Task " + t.id + " " + t.status, text: GLYPH[t.status] || "○",
+            onclick: () => todoCall("todoSet", { id: t.id, status: t.status === "todo" ? "doing" : t.status === "doing" ? "done" : "todo" }) }),
+        h("button", { class: "tbody", onclick: () => { state.taskOpen = open ? 0 : t.id; render(); } },
+            h("div", { class: "ttitle" }, h("span", { class: "tid", text: "#" + t.id }), " " + t.title),
+            t.note && t.note !== t.title ? h("div", { class: "tnote", text: t.note }) : null,
+            showBar ? h("div", { class: "tbar" }, h("i", { style: "width:" + t.progress + "%" })) : null),
+        h("div", { class: "tmeta" }, t.owner ? h("span", { text: t.owner }) : null, (t.progress > 0 || t.kids > 0) && t.status !== "skipped" ? h("b", { text: t.progress + "%" }) : null));
+    if (!open) return row;
+    const act = (label, fn, cls) => h("button", { class: cls || "", text: label, onclick: fn });
+    return h("div", null, row, h("div", { class: "tacts", style: "padding-left:" + (46 + Math.min(t.depth, 6) * 18) + "px" },
+        t.status !== "doing" ? act("Start", () => todoCall("todoSet", { id: t.id, status: "doing" })) : null,
+        t.status !== "done" ? act("Done", () => todoCall("todoSet", { id: t.id, status: "done" })) : act("Reopen", () => todoCall("todoSet", { id: t.id, status: "todo" })),
+        t.status !== "blocked" ? act("Blocked", () => todoCall("todoSet", { id: t.id, status: "blocked" })) : null,
+        act("Sub task", () => { state.taskParent = t.id; state.taskOpen = 0; render(); }),
+        act("Remove", () => { if (confirm("Remove task #" + t.id + (t.kids ? " and its sub tasks" : "") + "?")) todoCall("todoRemove", { id: t.id }); }, "danger")));
+}
+function usageBlock() {
+    const box = h("div", { class: "usage" });
+    let last = null;
+    for (const w of state.usage) {
+        const pct = Math.round(w.used * 100);
+        const lvl = pct >= 95 ? "hot" : pct >= 80 ? "warm" : "";
+        box.append(h("div", { class: "urow" },
+            h("span", { class: "uprov " + (w.provider === "Claude" ? "claude" : "gpt"), text: w.provider !== last ? w.provider : "" }),
+            h("span", { class: "ulabel", text: w.label }),
+            h("span", { class: "ubar " + lvl }, h("i", { style: "width:" + pct + "%" })),
+            h("span", { class: "upct " + lvl, text: pct + "%" }),
+            h("span", { class: "ureset", text: w.reset || "" })));
+        last = w.provider;
+    }
+    return box;
+}
+
 // ---------------------------------------------------------------------------------------------- start
 // #c=<chat id> opens that chat (links from AI Hub, tests)
-{ const m = /[#&]c=([\w-]+)/.exec(location.hash); const n = /[#&]m=(\d+)/.exec(location.hash); if (m && state.token) state.view = { name: "chat", chat: m[1], around: n ? Number(n[1]) : 0 }; else if (/[#&]notes\b/.test(location.hash) && state.token) state.view = { name: "notes" }; }
+{ const m = /[#&]c=([\w-]+)/.exec(location.hash); const n = /[#&]m=(\d+)/.exec(location.hash); if (m && state.token) state.view = { name: "chat", chat: m[1], around: n ? Number(n[1]) : 0 }; else if (/[#&]notes\b/.test(location.hash) && state.token) state.view = { name: "notes" }; const t = /[#&]tasks=([\w-]+)/.exec(location.hash); if (t && state.token) state.view = { name: "tasks", chat: t[1] }; }
 render();
 if (state.token) startStream();

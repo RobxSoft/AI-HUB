@@ -3,6 +3,12 @@
 A desktop app for Windows and macOS (and Linux) where Claude and ChatGPT agents work side by side. It is built with
 Avalonia on .NET 10: `dist\AIHub.exe` on Windows, `dist/AI Hub.app` on a Mac.
 
+![AI Hub: a chat where a Claude agent and its GPT helper build a page, with the task list on the right](docs/screenshots/main.png)
+
+*A chat of the project "Weather page": the Claude agent Lead spawned a GPT helper (Stylist) for the CSS, shared the
+result, and kept the chat's task list (right) up to date. The bottom right shows how much of the Claude and GPT plan
+limits is used.*
+
 - **Projects -> chats -> agents.** Each project has a folder where its agents work and save results. Each chat
   has its own agents and one combined timeline showing every agent's messages, tool use, inter-agent messages,
   spawns and shared files.
@@ -50,6 +56,65 @@ calls `read_inbox`). Until then the message shows **Not read yet · Cancel**: Ca
 sees it, and the bubble fades with "Cancelled before it was read". Sent to several agents at once, it is taken back
 from those that have not read it yet.
 
+## Task list of each chat
+
+<img src="docs/screenshots/tasks-panel.png" width="420" align="right" alt="Tasks tab: a task split into sub tasks and sub sub tasks, each with its owner and progress">
+
+Every chat has its own task list (the **Tasks** tab of the right panel, and the Tasks button on the phone).
+
+- **Giving a task adds it.** A message you send to a chat lands in its list as a task for the agent that gets
+  it (short replies like "ok" do not). The **Give this chat a task** box does the same and sends the task to the
+  chat's main agent (an agent you started).
+- **Agents keep it up to date** with the hub tools `todo_list`, `todo_add` (with a `parent` for sub tasks, sub sub
+  tasks and so on), `todo_update` (status todo / doing / done / blocked / skipped, progress, note) and
+  `todo_remove`. Main agents split each task before they start, and pick up open tasks nobody owns when they
+  finish theirs. A message that was only a question is removed by the agent.
+- **Live progress.** The list updates as agents work, on the PC and the phone. A task with sub tasks shows the
+  average of theirs. Click a status icon to start, finish or reopen a task; right-click for blocked, skip, add a sub
+  task, copy or remove. **Clear finished** removes the finished top-level tasks.
+
+<br clear="right">
+
+## Messages for you, and messages only
+
+<img src="docs/screenshots/notifications.png" width="380" align="right" alt="The bell list: messages agents sent you, newest first">
+
+- **The bell** in the chat header counts the messages for you that you have not read: what agents send to
+  "user", and the answers of agents you started, in every chat. Click it for the list; click a message to open its
+  chat at that message (it is outlined for a moment). A pop-up shows at the bottom right when one arrives in a chat
+  you are not looking at. Read on the PC is read on the phone, and the other way round.
+- **Messages only** (chat header) hides the agents' tool steps, status lines and helper starts, and keeps the
+  conversation.
+
+<br clear="right">
+
+## Tokens and plan usage
+
+<img src="docs/screenshots/agents-panel.png" width="420" align="right" alt="Agent tab: tokens of the chat and of each agent and helper">
+
+- **Tokens per chat and per agent.** The **Agent** tab shows the tokens the chat used (all its agents and helpers)
+  and those of each agent; hover a number for the breakdown: fresh input, read from the prompt cache, written to the
+  cache, output, number of runs, and for Claude what the runs would cost at API prices. Selecting an agent shows its
+  own breakdown. The counts come from what Claude Code and Codex report at the end of each run, and are kept with
+  the chat. Runs from before this counter are counted once from the logs folder.
+- Most of an agent's tokens are usually **cache reads**: every tool call sends the whole conversation again, read
+  back from the cache at a fraction of the price of fresh input.
+- **Fewer tokens.** Agents compact their memory at 160k tokens (Claude Code's `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, Codex's
+  `model_auto_compact_token_limit`) instead of letting it grow to several hundred thousand, and keep at most 12,000
+  characters of a command's output. Both are in Settings. Agents are told to filter output, open images only when
+  needed, never poll, and hand separate work to a fresh helper on the smallest model that can do it. The Agent tab
+  shows each agent's memory (tokens sent with every step).
+- **Skills.** When an agent works out something that will help again, it saves it with `skill_save` as a skill of the
+  project (`.claude/skills/<name>/SKILL.md`, the format Claude Code loads by itself). Every agent of the project sees
+  the list (`skill_list`, `skill_read` for GPT agents) and only opens a skill when it needs it.
+- **Plan usage.** The status bar shows how much of the Claude and GPT limits (5 hours, week) is used, with the reset
+  time on hover; yellow from 80 %, red from 95 %. It is read from what the CLIs already report (no extra request),
+  updates when an agent of that kind runs, and shows on the phone's home screen too.
+
+![Plan usage in the status bar](docs/screenshots/usage-bar.png)
+
+<br clear="right">
+
 ## Pausing a project (turning the computer off)
 
 **Pause project** (in the chat header, or right-click the project in the sidebar) stops every agent of the project
@@ -64,7 +129,8 @@ or **Stop and quit**. Control API: `POST /api/<token>/pause {project}` and `/res
 
 Type `@` in the message box for a list of agents (this chat first, then every other chat; arrows + Enter or Tab).
 - Mentions that **open** the message are the recipients: `@Pip @Pop check the build` goes to both, shown once as
-  "You -> Pip, Pop". `@all` = every agent of the chat. They win over the To button.
+  "You -> Pip, Pop". `@all` = the agents of the chat that are working (or queued or paused); with none of them the message
+  is refused. They win over the To button.
 - Mentions **inside** the text point an agent out: `@Pip ask @KeepDorm how the beds were made` goes to Pip only,
   with a note naming KeepDorm, its model, status, chat and task, so Pip can `send_message` / `ask` it.
 - The To button lists the agents of every chat. Agents can message an agent of another chat by its exact name; the
@@ -96,6 +162,8 @@ it with `spawn_agent(..., effort)`, and the control API with `start {effort}` or
 | `spawn_agent(kind, name, task)` | start a `claude` or `gpt` helper in the same chat |
 | `wait_for_agent(name, timeout_s?)` | wait until an agent finishes its run and return its final output |
 | `share_file(path, caption?)` | show a file to the user in the chat with a live preview |
+| `skill_list`, `skill_read(name)`, `skill_save(name, description, body)` | the project's skills: know-how agents saved |
+| `todo_list`, `todo_add(title, parent?)`, `todo_update(id, status?, progress?, note?)`, `todo_remove(id)` | the chat's task list (see "Task list of each chat") |
 
 How messaging works with one-shot CLI runs: a message to a running agent waits in its inbox (it reads it with
 `read_inbox`, or the hub resumes it with the message when its run ends). A message to a finished agent resumes
@@ -123,7 +191,8 @@ until the file is released), `release_file(path, give_to?, note?)` and `file_sta
 - max agents running at once (default 4; extra runs queue)
 - max spawn depth (default 2)
 - max agents per chat per session (default 12)
-- max messages between any two agents (default 12), which stops two AIs from ping-ponging forever
+- max messages between any two agents (default 12), which stops two AIs from ping-ponging forever. It counts per
+  prompt: each message you send starts it again (a checkbox counts it over the whole session instead)
 - Stop per agent (agent panel, or right-click its chip) and "Stop all agents". These kill only processes AI Hub
   started, by PID, with their child processes.
 - Claude permission mode (default `auto`: Claude Code's safety check lets normal work through, such as running
@@ -162,9 +231,21 @@ relay server; the phone opens the same address. Nothing is opened on the PC or t
 3. On the iPhone, open the relay address in Safari, tap Share > **Add to Home Screen**, open **AI Hub** from the
    Home Screen and enter the code. The phone stays linked until it is removed in the Phone window.
 
-The phone lists projects and chats with live agent status, shows each chat live (pictures included), sends
-messages (to the agent picked in "To", or `@name`), pauses and resumes projects, and has **Send now** and
-**Cancel** on messages not read yet. When AI Hub is closed it shows "PC offline".
+<p>
+<img src="docs/screenshots/phone-window.png" width="420" alt="The Phone window: relay address, connected, and a 6-digit code to link a phone">
+</p>
+
+The phone lists projects and chats with live agent status and the plan usage, shows each chat live (pictures
+included), sends messages (to the agent picked in "To", or `@name`), pauses and resumes projects, and has **Send
+now** and **Cancel** on messages not read yet. It has the same **Messages only** switch, **Working / All** to see
+only the agents at work or all of them (with their tokens), the bell with the messages for you, and each chat's
+**Tasks** (add a task or a sub task, start, finish, block or remove one). When AI Hub is closed it shows "PC offline".
+
+<p>
+<img src="docs/screenshots/phone-home.png" width="250" alt="Phone: projects, chats and plan usage">
+<img src="docs/screenshots/phone-chat.png" width="250" alt="Phone: a chat with its agents and their tokens">
+<img src="docs/screenshots/phone-tasks.png" width="250" alt="Phone: the task list of a chat">
+</p>
 
 One relay serves many AI Hubs (each friend connects their own AI Hub and links their own phone), and AI Hub
 remembers its link with every relay it used, so switching between relays keeps them.

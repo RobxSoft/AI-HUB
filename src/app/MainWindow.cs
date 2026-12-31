@@ -152,12 +152,16 @@ namespace AIHub
             hub.ChatItemChanged += (c, it) => Ui(() => { if (c == chatId) RefreshItemRow(it); });
             hub.MessagesRead += ids => Ui(() => RefreshMessages(ids));
             hub.AgentChanged += a => Ui(() => OnAgentChanged(a));
+            WireTasks();
             hub.AgentOutput += (a, l) => Ui(() => { if (a.Name == focusAgent && tabAgent.IsChecked == true) AppendRaw(l, true); });
             hub.HubLog += s => Ui(UpdateStatus);
             hub.UiCommand += (op, arg) => Ui(() =>
             {
                 if (op == "focus") { var a = hub.Find(arg); focusAgent = a != null ? a.Name : null; if (a != null && a.ChatId != chatId) OpenChat(a.ChatId); focusAgent = a != null ? a.Name : null; RebuildChips(); RebuildTimeline(); ShowAgentPane(); tabAgent.IsChecked = true; }
                 else if (op == "preview") { tabFiles.IsChecked = true; ShowPreview(arg); }
+                else if (op == "tasks") tabTasks.IsChecked = true;
+                else if (op == "agents") { focusAgent = null; tabAgent.IsChecked = true; RebuildChips(); ShowAgentPane(); }
+                else if (op == "bell") { bellFlyout.Content = NotesPanel(); bellFlyout.ShowAt(bellBtn); }
                 else if (op == "files") { tabFiles.IsChecked = true; }
                 else if (op == "settings") { OpenSettings(); }
                 else if (op == "target") { SetTarget(arg); }
@@ -1053,6 +1057,7 @@ namespace AIHub
             WatchProject();
             ShowAgentPane();
             RefreshFiles();
+            subParent = 0; RefreshTasks();
         }
 
         void RefreshHeader()
@@ -1560,6 +1565,7 @@ namespace AIHub
             UpdateBadges();
             UpdateStatus();
             if (a.ChatId != chatId) return;
+            if (tabTasks.IsChecked == true) UpdateTaskHint();
             RebuildChips();
             UpdateWorking();
             if (a.Name == focusAgent || focusAgent == null) ShowAgentHeader();
@@ -1572,14 +1578,16 @@ namespace AIHub
             var tabs = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(14, 14, 14, 10) };
             tabAgent.Classes.Add("tab"); tabAgent.Content = "Agent"; tabAgent.GroupName = "rt"; tabAgent.IsChecked = true;
             tabFiles.Classes.Add("tab"); tabFiles.Content = "Files and live preview"; tabFiles.GroupName = "rt";
-            tabAgent.IsCheckedChanged += (s, e) => { if (tabAgent.IsChecked != true) return; agentPane.IsVisible = true; filesPane.IsVisible = false; ShowAgentPane(); };
-            tabFiles.IsCheckedChanged += (s, e) => { if (tabFiles.IsChecked != true) return; agentPane.IsVisible = false; filesPane.IsVisible = true; RefreshFiles(); };
-            tabs.Children.Add(tabAgent); tabs.Children.Add(tabFiles);
+            tabTasks.Classes.Add("tab"); tabTasks.Content = "Tasks"; tabTasks.GroupName = "rt";
+            tabAgent.IsCheckedChanged += (s, e) => { if (tabAgent.IsChecked != true) return; agentPane.IsVisible = true; filesPane.IsVisible = false; tasksPane.IsVisible = false; ShowAgentPane(); };
+            tabTasks.IsCheckedChanged += (s, e) => { if (tabTasks.IsChecked != true) return; agentPane.IsVisible = false; filesPane.IsVisible = false; tasksPane.IsVisible = true; RefreshTasks(); };
+            tabFiles.IsCheckedChanged += (s, e) => { if (tabFiles.IsChecked != true) return; agentPane.IsVisible = false; filesPane.IsVisible = true; tasksPane.IsVisible = false; RefreshFiles(); };
+            tabs.Children.Add(tabAgent); tabs.Children.Add(tabTasks); tabs.Children.Add(tabFiles);
             DockPanel.SetDock(tabs, Dock.Top); dock.Children.Add(tabs);
             var body = new Grid();
-            BuildAgentPane(); BuildFilesPane();
-            filesPane.IsVisible = false;
-            body.Children.Add(agentPane); body.Children.Add(filesPane);
+            BuildAgentPane(); BuildFilesPane(); BuildTasksPane();
+            filesPane.IsVisible = false; tasksPane.IsVisible = false;
+            body.Children.Add(agentPane); body.Children.Add(filesPane); body.Children.Add(tasksPane);
             dock.Children.Add(body);
             return new Border { Child = dock, BorderBrush = V.B("LineBrush"), BorderThickness = new Thickness(1, 0, 0, 0) };
         }
@@ -1618,8 +1626,18 @@ namespace AIHub
             var a = hub.Find(focusAgent);
             if (a == null)
             {
-                agentHeader.Children.Add(V.T("Agents in this chat", 14, "TextBrush", true));
                 var ag = chatId == null ? new List<Agent>() : hub.AgentsOf(chatId);
+                var head = new DockPanel();
+                var tot = Tokens.OfChat(hub, chatId);
+                if (tot.Total > 0)
+                {
+                    var tt = V.T(Tokens.Short(tot.Total) + " tokens", 12, "SubBrush", true); tt.VerticalAlignment = VerticalAlignment.Center;
+                    ToolTip.SetTip(tt, "This chat, every agent and helper:\n" + Tokens.Breakdown(tot));
+                    AutomationProperties.SetName(tt, "Chat tokens " + Tokens.Short(tot.Total));
+                    DockPanel.SetDock(tt, Dock.Right); head.Children.Add(tt);
+                }
+                head.Children.Add(V.T("Agents in this chat", 14, "TextBrush", true));
+                agentHeader.Children.Add(head);
                 if (ag.Count == 0) { var n = V.Wrap("None yet.", 12.5, "FaintBrush"); n.Margin = new Thickness(0, 6, 0, 0); agentHeader.Children.Add(n); }
                 foreach (var x in ag)
                 {
@@ -1628,6 +1646,10 @@ namespace AIHub
                     var av = V.Avatar(x.Kind, 26); av.Margin = new Thickness(0, 0, 10, 0); DockPanel.SetDock(av, Dock.Left); row.Children.Add(av);
                     var st = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center }; DockPanel.SetDock(st, Dock.Right);
                     st.Children.Add(V.Dot(x.Status, 7)); var stt = V.T(x.Status, 11.5, "SubBrush"); stt.Margin = new Thickness(6, 0, 0, 0); st.Children.Add(stt);
+                    var xt = Tokens.Of(x);
+                    var tk = V.T(xt.Total > 0 ? Tokens.Short(xt.Total) : "–", 11.5, "FaintBrush"); tk.Margin = new Thickness(12, 0, 0, 0); tk.MinWidth = 44; tk.TextAlignment = TextAlignment.Right;
+                    ToolTip.SetTip(tk, x.Name + ": " + (xt.Total > 0 ? Tokens.Breakdown(xt) : "no tokens counted yet") + (x.Context > 0 ? "\nMemory now: " + Tokens.Short(x.Context) + " tokens sent with each step" : ""));
+                    st.Children.Add(tk);
                     row.Children.Add(st);
                     var tx = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
                     tx.Children.Add(V.T(x.Name, 13, "TextBrush", true));
@@ -1649,6 +1671,8 @@ namespace AIHub
             var pill = V.Pill(a.Status, V.StatusKey(a.Status), "RaisedBrush", 10.5); pill.Margin = new Thickness(10, 0, 0, 0); nl.Children.Add(pill);
             names.Children.Add(nl);
             names.Children.Add(V.T(a.KindLabel + "  ·  " + a.Runs + (a.Runs == 1 ? " run" : " runs") + (a.Pid > 0 ? "  ·  pid " + a.Pid : "") + (a.Parent != "user" ? "  ·  started by " + a.Parent : ""), 11.5, "FaintBrush"));
+            var at = Tokens.Of(a);
+            if (at.Total > 0) { var bl = Tokens.Breakdown(at).Split('\n'); var tl = V.T(bl[0] + (a.Context > 0 ? "  ·  memory " + Tokens.Short(a.Context) : "") + "  ·  " + bl[1], 11.5, "FaintBrush"); tl.TextWrapping = TextWrapping.Wrap; ToolTip.SetTip(tl, Tokens.Breakdown(at)); names.Children.Add(tl); }
             top.Children.Add(names);
             agentHeader.Children.Add(top);
             if (a.SessionId != null) { var sid = V.T("session " + a.SessionId, 10.5, "FaintBrush"); sid.Margin = new Thickness(48, 4, 0, 0); sid.FontFamily = V.F("MonoFont"); agentHeader.Children.Add(sid); }
@@ -1890,7 +1914,9 @@ namespace AIHub
         Control BuildStatus()
         {
             hubLine.FontSize = 11.5; hubLine.Foreground = V.B("FaintBrush"); hubLine.VerticalAlignment = VerticalAlignment.Center; hubLine.Margin = new Thickness(16, 0, 16, 0); hubLine.TextTrimming = TextTrimming.CharacterEllipsis;
-            return new Border { Background = V.B("SidebarBrush"), BorderBrush = V.B("LineBrush"), BorderThickness = new Thickness(0, 1, 0, 0), Child = hubLine };
+            var line = new DockPanel();
+            DockPanel.SetDock(usageBar, Dock.Right); line.Children.Add(usageBar); line.Children.Add(hubLine);
+            return new Border { Background = V.B("SidebarBrush"), BorderBrush = V.B("LineBrush"), BorderThickness = new Thickness(0, 1, 0, 0), Child = line };
         }
 
         void UpdateStatus()
@@ -1910,7 +1936,7 @@ namespace AIHub
                 // the phone link is not edited in Settings and may have changed while the window was open
                 w.Result.companionRelay = hub.Cfg.companionRelay; w.Result.companionOn = hub.Cfg.companionOn;
                 w.Result.companionLinks = new Dictionary<string, string>(hub.Cfg.companionLinks ?? new Dictionary<string, string>());
-                w.Result.messagesOnly = hub.Cfg.messagesOnly; w.Result.notifSeen = hub.Cfg.notifSeen; w.Result.notifRead = hub.Cfg.notifRead.ToList();
+                w.Result.messagesOnly = hub.Cfg.messagesOnly; w.Result.notifSeen = hub.Cfg.notifSeen; w.Result.notifRead = hub.Cfg.notifRead.ToList(); w.Result.usageCache = hub.Cfg.usageCache;
                 try { w.Result.Save(); } catch (Exception ex) { Info("Could not save settings: " + ex.Message); }
                 hub.ApplySettings(w.Result);
                 UpdateStatus();
