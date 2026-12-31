@@ -47,6 +47,8 @@ namespace AIHub
         public TokenCount Tokens;      // tokens of every run (Tokens.cs)
         public bool TokScanned = true; // false = runs of earlier sessions still to be counted from the logs
         public int Brief;              // version of the hub rules this agent was told (Hub.BriefVersion)
+        public int CompactExtra;       // tokens added to this agent's Claude compaction limit after it thrashed
+        public bool ThrashRetry;       // this run ended with "Autocompact is thrashing": restart it with a higher limit
         public int Context;            // tokens the last model call carried (Claude: from each message's usage)
         public TokenCount CodexLast;   // Codex reports running totals per thread: the last one seen, and its thread
         public string CodexThread;
@@ -114,7 +116,7 @@ namespace AIHub
                 {
                     name = a.Name, kind = a.Kind, parent = a.Parent, depth = a.Depth, task = a.Task, sessionId = a.SessionId,
                     status = a.Status, runs = a.Runs, lastResult = a.LastResult, model = a.Model, effort = a.Effort,
-                    tokens = Tokens.Of(a), tokScanned = a.TokScanned, brief = a.Brief, codexLast = a.CodexLast, codexThread = a.CodexThread,
+                    tokens = Tokens.Of(a), tokScanned = a.TokScanned, brief = a.Brief, compactExtra = a.CompactExtra, codexLast = a.CodexLast, codexThread = a.CodexThread,
                     resumePending = a.Status == "paused" && a.ResumePending,
                     interrupted = a.Status == "paused" && a.Interrupted,
                     forParent = a.Status == "paused" && a.ForParent,
@@ -153,7 +155,7 @@ namespace AIHub
                             Name = r.name, Kind = r.kind, Parent = r.parent ?? "user", Depth = r.depth, Task = r.task ?? "", SessionId = r.sessionId,
                             Runs = r.runs, LastResult = r.lastResult ?? "", Model = r.model ?? "", Effort = r.effort ?? "", ChatId = kv.Key, Folder = proj != null ? proj.folder : Cfg.workDir,
                             Status = (r.status == "running" || r.status == "queued") ? "stopped" : (r.status ?? "done"),
-                            Tokens = r.tokens ?? new TokenCount(), TokScanned = r.tokScanned, Brief = r.brief, CodexLast = r.codexLast, CodexThread = r.codexThread
+                            Tokens = r.tokens ?? new TokenCount(), TokScanned = r.tokScanned, Brief = r.brief, CompactExtra = r.compactExtra, CodexLast = r.codexLast, CodexThread = r.codexThread
                         };
                         bool projPaused = proj != null && proj.paused;
                         LiveRun live = r.livePid > 0 ? LiveRun.Attach(r.livePid, r.liveStart, r.liveIn, r.liveOut, r.liveErr, r.liveOutPos, r.liveErrPos) : null;
@@ -413,7 +415,7 @@ namespace AIHub
             return s;
         }
 
-        public Agent StartAgent(string chatId, string kind, string name, string task, string parent, int depth, List<string> files, string model, out string error, string effort = null)
+        public Agent StartAgent(string chatId, string kind, string name, string task, string parent, int depth, List<string> files, string model, out string error, string effort = null, string extra = null)
         {
             error = null;
             files = files ?? new List<string>();
@@ -437,7 +439,7 @@ namespace AIHub
                 while (agents.Any(x => x.Name.Equals(n, StringComparison.OrdinalIgnoreCase))) n = baseName + "-" + (k++);
                 a = new Agent { Name = n, Kind = kind, Parent = parent ?? "user", Depth = depth, Task = task.Trim(), ChatId = chatId, Folder = proj.folder, Model = Models.Resolve(kind, model), Effort = Models.NormEffort(effort) };
                 a.Log = new LogFile(Path.Combine(LogDir, n + ".log"));
-                a.PendingPrompt = Preamble(a) + "\n\nYour task:\n" + a.Task + FilesBlock(files) + TaskNote(todo);
+                a.PendingPrompt = Preamble(a) + "\n\nYour task:\n" + a.Task + FilesBlock(files) + TaskNote(todo) + (extra ?? "");
                 a.PendingImages = files.Where(IsImage).ToList();
                 agents.Add(a);
                 queue.Add(a);
@@ -489,22 +491,25 @@ namespace AIHub
                 "- Blender's background tools (names ending in _for_cli) do not need the hand: every agent can build its own .blend in parallel. claim_file the files you build; to use a file another agent builds, wait_file(path) until it is released, or ask them to share it. release_file(path, give_to?, note?) when a file is done.\n" +
                 "- Task list: this chat has a shared task list the user watches live (desktop and phone). todo_list shows it; todo_add(title, parent?) adds a task or a sub task (sub tasks can have sub tasks); todo_update(id, status todo|doing|done|blocked|skipped, progress 0-100, note) reports progress; todo_remove(id) deletes one. " +
                 (a.Parent == "user"
-                    ? "You are a main agent of this chat: what the user asks you is added to the list for you. Break each task into sub tasks before you start, set them doing/done as you go and give progress, so the user sees where you are. When you finish your tasks, pick the next open task nobody owns (set owner to yourself with todo_update).\n"
+                    ? "You are a main agent of this chat: what the user asks you is added to the list for you. Break each task into sub tasks before you start, set them doing/done as you go and give progress, so the user sees where you are. When an open task nobody owns is separate from your work, start a fresh helper for it (spawn_agent, a complete task) and set it as the owner with todo_update, instead of doing it in your own conversation.\n"
                     : "Your parent agent may give you a task from the list: keep its status and progress up to date with todo_update.\n") +
                 "- Skills: reusable know-how of this project, saved by agents. " + (a.Kind == "claude" ? "Yours load like any Claude Code skill (.claude/skills); skill_list / skill_read also show them." : "skill_list lists them, skill_read(name) opens one.") + " Check them before you start. When you work out something that will help again (a procedure, the right settings, a fix that took several tries, a gotcha), save it right away with skill_save(name, description, body): exact steps and commands, short. Improve a skill that was wrong or incomplete (same name).\n" +
                 (a.Kind == "gpt" ? SkillIndexLine(a.Folder) : "") +
-                "- Tokens: every step re-sends your whole conversation, so keep it lean. Filter long command output (tail, grep, a one-line summary) and make scripts print only what you need; read the part of a file you need; look at an image only when you must, at 1024 px or less, and never open the same one twice. Do not poll: ask and wait_for_agent wait for you. For a separate piece of work, start a fresh helper (spawn_agent) instead of growing your own conversation, and give it the smallest model that can do it well: " + ModelAdvice() + "\n" +
+                "- Tokens: every step re-sends your whole conversation, so keep it lean. Filter long command output (tail, grep, a one-line summary) and make scripts print only what you need; read the part of a file you need; look at an image only when you must, at 1024 px or less, and never open the same one twice. Do not poll: ask and wait_for_agent wait for you. \n" +
+                "- New tasks go to new agents: a task that is separate from the work already in your conversation goes to a fresh helper (spawn_agent), never into your own conversation. Keep for yourself only follow-ups on work you did. Write the helper's task so it needs nothing else: the goal, the files and decisions so far, the owner's rules that apply, and what done looks like. Give it the model that does the job well (never a weaker one for modelling, art, design or tricky code): " + ModelAdvice() + "\n" +
                 "Rules: when another agent asks you something, answer it with send_message to that agent. Keep messages short and concrete. Do not chat back and forth without need (there is a message limit). When your task is done, give your final answer as plain text.";
         }
 
         // Raise when the preamble gains a rule that agents already running must hear (they get BriefUpdate once)
-        public const int BriefVersion = 2;
+        public const int BriefVersion = 3;
         string BriefUpdate(Agent a)
         {
-            return "[AI Hub] New hub rules (read once):\n" +
-                "- Skills: reusable know-how of this project. skill_list / skill_read(name) show them; check them before a task. When you work out something that will help again (a procedure, the right settings, a fix that took several tries, a gotcha), save it with skill_save(name, description, body).\n" +
-                "- Tokens: every step re-sends your whole conversation. Filter long command output (tail, grep, a summary line), read only the part of a file you need, look at images only when you must (1024 px or less, never twice), do not poll. For a separate piece of work start a fresh helper with the smallest model that can do it: " + ModelAdvice() + "\n" +
-                "- list_agents now shows the agents that matter (working ones, your parent, your helpers); all=true lists every one.";
+            bool old = a.Brief < 2;   // rules of version 2 (skills, tokens, list_agents) were already told to agents at 2
+            return "[AI Hub] New hub rules (read once):\n" + (old ?"- Skills: reusable know-how of this project. skill_list / skill_read(name) show them; check them before a task. When you work out something that will help again (a procedure, the right settings, a fix that took several tries, a gotcha), save it with skill_save(name, description, body).\n" + 
+                "- Tokens: every step re-sends your whole conversation. Filter long command output (tail, grep, a summary line), read only the part of a file you need, look at images only when you must (1024 px or less, never twice), do not poll. \n" : "") +
+                "- New tasks go to new agents: a task separate from the work already in your conversation goes to a fresh helper (spawn_agent), never into your own conversation; keep only follow-ups on your own work. Give the helper a complete task (goal, files, decisions so far, rules that apply, what done looks like) and the model that does the job well (never weaker for modelling, art, design or tricky code): " + ModelAdvice() + "\n" +
+                "- Task list: an open task nobody owns that is separate from your work goes to a fresh helper too (set it as the owner), not into your own conversation.\n" +
+                (old ? "- list_agents now shows the agents that matter (working ones, your parent, your helpers); all=true lists every one." : "");
         }
 
         static string SkillIndexLine(string folder) { var i = Skills.Index(folder, 40); return i == "" ? "" : "  Skills here:" + i.Replace("\n", "\n  ") + "\n"; }
@@ -619,7 +624,18 @@ namespace AIHub
             if (text.Length == 0) { error = "Write the task first."; return null; }
             var main = MainAgentOf(chatId);
             if (main == null) return Todos.Add(chatId, text, 0, null, "", "user", out error);
-            SendFromUserTo(new List<Agent> { main }, text, new List<string>(), chatId, new List<Agent>(), out error, true);
+            // a new task starts a brand new agent (owner, 31 Dec): it begins with a small memory instead of the main
+            // agent's long history. Same kind, model and effort as the main agent, so the work is as good.
+            string serr;
+            var fresh = StartAgent(chatId, main.Kind, "", text, "user", 0, null, main.Model, out serr, main.Effort,
+                "\n\n[hub] You are a new agent for this one task, given from the chat's task list. The chat's main agent is " + main.Name +
+                ": ask it (ask tool) for context you lack instead of guessing, and look at the chat's task list and list_agents for what the others are doing. When you are done, give your final answer as plain text.");
+            if (fresh == null)
+            {
+                // e.g. the chat is at its agent limit: the main agent takes it, as before
+                SendFromUserTo(new List<Agent> { main }, text, new List<string>(), chatId, new List<Agent>(), out error, true);
+                if (error == null && serr != null) Log("New task went to " + main.Name + ": " + serr);
+            }
             return Todos.Of(chatId).LastOrDefault(x => x.parent == 0);
         }
 
@@ -1039,7 +1055,7 @@ namespace AIHub
                 if (a.Effort != "") { args.Add("--effort"); args.Add(a.Effort); }
                 if (resume) { args.Add("--resume"); args.Add(a.SessionId); }
                 args.AddRange(SplitArgs(Cfg.claudeExtraArgs));
-                env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = Cfg.claudeCompactAt > 0 ? Cfg.claudeCompactAt.ToString() : null;
+                env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = Cfg.claudeCompactAt > 0 ? (Cfg.claudeCompactAt + a.CompactExtra).ToString() : null;
                 env["BASH_MAX_OUTPUT_LENGTH"] = Cfg.toolOutputChars > 0 ? Cfg.toolOutputChars.ToString() : null;
                 env["MAX_MCP_OUTPUT_TOKENS"] = Cfg.toolOutputChars > 0 ? Math.Max(8000, Cfg.toolOutputChars / 2).ToString() : null;
             }
@@ -1145,6 +1161,17 @@ namespace AIHub
                     messages.Add(note);
                     a.Inbox.InsertRange(0, new[] { note }.Concat(first));
                 }
+                bool thrash = a.ThrashRetry && !paused && !a.StopRequested; a.ThrashRetry = false;
+                if (thrash)
+                {
+                    var note = new Msg { Id = nextMsgId++, From = "hub", To = a.Name, ChatId = a.ChatId, Files = new List<string>(),
+                        Text = "Your memory filled up again right after each compaction, so your run stopped. The hub raised your memory limit to " +
+                            (Cfg.claudeCompactAt + a.CompactExtra) / 1000 + "k tokens. Continue your task from where you were. Keep big content out of your memory: " +
+                            "read files in parts, filter command output, look at an image only when you must, and do not open the same image twice." };
+                    messages.Add(note);
+                    a.Inbox.Insert(0, note);
+                    a.RunHadError = false; a.LastError = "";
+                }
                 if (paused) a.Status = "paused";
                 else if (a.StopRequested) a.Status = "stopped";
                 else if (a.RunHadError || (exitCode != 0 && string.IsNullOrEmpty(a.LastResult))) a.Status = "error";
@@ -1159,7 +1186,7 @@ namespace AIHub
                 bool parentWaiting = agentWaiters.Any(x => x.Target == a.Name && x.Waiter == a.Parent);
                 foreach (var w in agentWaiters.Where(x => x.Target == a.Name).ToList()) { agentWaiters.Remove(w); w.Done.Set(); }
 
-                if (!paused && !a.StopRequested && a.RunForParent && a.Parent != "user" && !a.MessagedThisRun.Contains(a.Parent) && !parentWaiting)
+                if (!thrash && !paused && !a.StopRequested && a.RunForParent && a.Parent != "user" && !a.MessagedThisRun.Contains(a.Parent) && !parentWaiting)
                 { notifyParent = true; parent = a.Parent; }
 
                 if (!paused && !a.StopRequested && a.Inbox.Count > 0 && !queue.Contains(a)) { a.PrevStatus = a.Status; a.Status = "queued"; if (sendNow != null) { queue.Insert(0, a); a.StartNow = true; } else queue.Add(a); }
@@ -1169,6 +1196,7 @@ namespace AIHub
             Log(a.Name + " run " + a.Runs + " ended (exit " + exitCode + ", " + a.Status + ")");
             Out(a, "Run ended: " + a.Status + " (exit code " + exitCode + ")", a.Status == "error" ? "err" : "info");
             if (a.Status == "error") AddItem(a.ChatId, "error", a.Name, null, string.IsNullOrEmpty(a.LastError) ? "Run failed (exit code " + exitCode + "). See the agent panel for details." : a.LastError);
+            else if (a.Inbox.Any(m => m.From == "hub" && m.Text.StartsWith("Your memory filled up again"))) AddItem(a.ChatId, "status", a.Name, null, "memory filled up right after compacting: limit raised to " + (Cfg.claudeCompactAt + a.CompactExtra) / 1000 + "k, continuing");
             else AddItem(a.ChatId, "status", a.Name, null, a.Status == "stopped" ? "stopped" : a.Status == "paused" ? "paused" : a.Status == "queued" && a.Inbox.Any(m => m.From == "hub" && m.Text.StartsWith("The user stopped your previous run")) ? "interrupted to read your message now" : "finished");
             Store.MarkDirty(a.ChatId);
             Changed(a);
@@ -1257,7 +1285,14 @@ namespace AIHub
                 Tokens.Add(a, Tokens.FromClaude(o)); Store.MarkDirty(a.ChatId);
                 bool isErr = J.B(o, "is_error", false);
                 var r = J.S_(o, "result") ?? "";
-                lock (L) { a.LastResult = r; if (isErr) { a.RunHadError = true; a.LastError = r; } }
+                lock (L)
+                {
+                    a.LastResult = r; if (isErr) { a.RunHadError = true; a.LastError = r; }
+                    // memory refilled right after each compaction: what stays after a compaction (system prompt, tools,
+                    // summary) left too little room under the limit. Raise this agent's limit and restart it.
+                    if (r.Contains("Autocompact is thrashing") && Cfg.claudeCompactAt > 0 && Cfg.claudeCompactAt + a.CompactExtra < 600000)
+                    { a.CompactExtra += 80000; a.ThrashRetry = true; }
+                }
                 var cost = J.Get(o, "total_cost_usd");
                 var denied = J.Arr(J.Get(o, "permission_denials")) ?? new object[0];
                 if (denied.Length > 0)
@@ -1764,6 +1799,12 @@ namespace AIHub
                         if (item == null) return HttpResp.Json(J.Str(J.D("ok", true, "now", new string[0], "note", "already read")));
                         string nerr; var who = SendNow(item, out nerr);
                         return HttpResp.Json(J.Str(nerr != null ? J.D("ok", false, "error", nerr) : J.D("ok", true, "now", who)));
+                    }
+                case "task":
+                    {
+                        // {chat, text}: give a task to a chat, as the Tasks panel does (a new agent takes it)
+                        var t = GiveTask(J.S_(b, "chat"), J.S_(b, "text"), out err);
+                        return HttpResp.Json(J.Str(err != null ? J.D("ok", false, "error", err) : J.D("ok", true, "task", t != null ? t.id : 0, "owner", t != null ? t.owner : "")));
                     }
                 case "ui":
                     { var h = UiCommand; if (h != null) h(J.S_(b, "op"), J.S_(b, "arg")); return HttpResp.Json(J.Str(J.D("ok", true))); }

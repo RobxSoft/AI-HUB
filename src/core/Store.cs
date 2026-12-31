@@ -54,6 +54,7 @@ namespace AIHub
         public TokenCount tokens { get; set; }
         public bool tokScanned { get; set; }
         public int brief { get; set; }
+        public int compactExtra { get; set; }
         public TokenCount codexLast { get; set; }
         public string codexThread { get; set; }
         // kept only while the agent is paused, so a pause survives a restart of AI Hub (computer turned off)

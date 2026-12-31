@@ -42,6 +42,7 @@ namespace AIHub
         public int seenLog { get; set; }           // newest update log entry already shown (UpdateLog)
         public bool skipUpdateCheck { get; set; }  // true = do not look for a new version on launch
         public int permVersion { get; set; }      // 1 = Claude default moved from acceptEdits to auto
+        public int compactVersion { get; set; }   // 1 = compaction default 160k -> 100k; 2 = Claude 130k (100k thrashed: ~67k stays after a compaction)
         public string codexEffort { get; set; }   // model_reasoning_effort for GPT agents ("" = high)
         public string claudeExtraArgs { get; set; }
         public string codexExtraArgs { get; set; }
@@ -59,7 +60,7 @@ namespace AIHub
 
         public Settings()
         {
-            maxConcurrent = 4; maxDepth = 2; maxAgents = 12; maxMessagesPerPair = 30; port = 0; claudeCompactAt = 160000; codexCompactAt = 160000; toolOutputChars = 12000;
+            maxConcurrent = 4; maxDepth = 2; maxAgents = 12; maxMessagesPerPair = 30; port = 0; claudeCompactAt = 130000; codexCompactAt = 100000; toolOutputChars = 12000;
             workDir = ""; claudePath = ""; codexPath = "";
             claudePermissionMode = "auto"; codexSandbox = "workspace-write";
             claudeModel = ""; codexModel = ""; claudeExtraArgs = ""; codexExtraArgs = "";
@@ -97,8 +98,8 @@ namespace AIHub
             if (maxAgents < 1) maxAgents = 1;
             if (maxMessagesPerPair < 1) maxMessagesPerPair = 1;
             // token limits: 0 (not set yet) = the hub default, negative = leave it to the CLI
-            if (claudeCompactAt == 0) claudeCompactAt = 160000;
-            if (codexCompactAt == 0) codexCompactAt = 160000;
+            if (claudeCompactAt == 0) claudeCompactAt = 130000;
+            if (codexCompactAt == 0) codexCompactAt = 100000;
             if (toolOutputChars == 0) toolOutputChars = 12000;
             if (string.IsNullOrWhiteSpace(workDir))
                 workDir = Path.Combine(Util.DocumentsDir, "AI-Hub", "projects");
@@ -115,6 +116,8 @@ namespace AIHub
             if (string.IsNullOrWhiteSpace(claudePermissionMode)) claudePermissionMode = "auto";
             // acceptEdits refuses every non read-only shell command in -p runs (node, blender...): move the old default to auto once
             if (permVersion < 1) { if (claudePermissionMode == "acceptEdits") claudePermissionMode = "auto"; permVersion = 1; }
+            if (compactVersion < 1) { if (claudeCompactAt == 160000) claudeCompactAt = 100000; if (codexCompactAt == 160000) codexCompactAt = 100000; compactVersion = 1; }
+            if (compactVersion < 2) { if (claudeCompactAt == 100000) claudeCompactAt = 130000; compactVersion = 2; }
             if (string.IsNullOrWhiteSpace(codexSandbox)) codexSandbox = "workspace-write";
             if (companionLinks == null) companionLinks = new Dictionary<string, string>();
             if (companionRelay == null) companionRelay = "";

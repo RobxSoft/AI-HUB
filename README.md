@@ -69,12 +69,13 @@ update brings before you install it. Each change adds its entry to `CHANGELOG.md
 Every chat has its own task list (the **Tasks** tab of the right panel, and the Tasks button on the phone).
 
 - **Giving a task adds it.** A message you send to a chat lands in its list as a task for the agent that gets
-  it (short replies like "ok" do not). The **Give this chat a task** box does the same and sends the task to the
-  chat's main agent (an agent you started).
+  it (short replies like "ok" do not). The **Give this chat a task** box (and the phone) starts a brand new agent for
+  the task, on the same model and effort as the chat's main agent, so it begins with a small memory instead of a long
+  history; it can ask the main agent for context. When the chat is at its agent limit, the main agent takes it.
 - **Agents keep it up to date** with the hub tools `todo_list`, `todo_add` (with a `parent` for sub tasks, sub sub
   tasks and so on), `todo_update` (status todo / doing / done / blocked / skipped, progress, note) and
-  `todo_remove`. Main agents split each task before they start, and pick up open tasks nobody owns when they
-  finish theirs. A message that was only a question is removed by the agent.
+  `todo_remove`. Main agents split each task before they start, and hand open tasks nobody owns to a fresh
+  helper instead of doing them in their own long conversation. A message that was only a question is removed by the agent.
 - **Live progress.** The list updates as agents work, on the PC and the phone. A task with sub tasks shows the
   average of theirs. Click a status icon to start, finish or reopen a task; right-click for blocked, skip, add a sub
   task, copy or remove. **Clear finished** removes the finished top-level tasks.
@@ -105,7 +106,7 @@ Every chat has its own task list (the **Tasks** tab of the right panel, and the 
   the chat. Runs from before this counter are counted once from the logs folder.
 - Most of an agent's tokens are usually **cache reads**: every tool call sends the whole conversation again, read
   back from the cache at a fraction of the price of fresh input.
-- **Fewer tokens.** Agents compact their memory at 160k tokens (Claude Code's `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, Codex's
+- **Fewer tokens.** Agents compact their memory at 130k tokens (Claude) and 100k (GPT) (Claude Code's `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, Codex's
   `model_auto_compact_token_limit`) instead of letting it grow to several hundred thousand, and keep at most 12,000
   characters of a command's output. Both are in Settings. Agents are told to filter output, open images only when
   needed, never poll, and hand separate work to a fresh helper on the smallest model that can do it. The Agent tab

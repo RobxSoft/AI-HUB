@@ -4,6 +4,29 @@ Every update, newest first. AI Hub shows this list under "What's new" (sidebar),
 update. Format: `## <version> · <date> · <title>`, then `### New`, `### Changed` and `### Fixed` with one `- ` line
 per item. Add the entry in the same commit as the change.
 
+## 9 · 2026-12-31 · A new agent for each new task
+
+### Changed
+- A task given from the Tasks panel or the phone starts a brand new agent instead of going to the chat's main
+  agent. It starts with a small memory instead of the main agent's long history, on the same model and effort as the
+  main agent, and can ask the main agent for context. When the chat is at its agent limit, the main agent takes it.
+- Agents hand any new, separate task to a fresh helper with a complete brief and a model that does the job well,
+  and keep only follow-ups on their own work. Running agents get this rule once.
+- A message you send to an agent still continues that agent, so follow-ups keep its memory.
+
+### New
+- Local API: `task {chat, text}` gives a task to a chat.
+
+## 8 · 2026-12-31 · Agents compact more often
+
+### Changed
+- Claude agents compact their memory at 130k tokens and GPT agents at 100k, instead of 160k, so each step sends
+  less. A setting still at an old default moves once; a value you chose yourself is kept.
+
+### Fixed
+- "Autocompact is thrashing": when an agent's memory fills up again right after each compaction, the hub raises
+  that agent's limit by 80k and restarts it to carry on, instead of stopping with an error.
+
 ## 7 · 2026-12-31 · Update log and messages to several agents
 
 ### New
