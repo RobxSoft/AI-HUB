@@ -544,9 +544,20 @@ namespace AIHub
                     leadEnd = m.Index + m.Length;
                 }
             }
+            // "@A do this, @B do that": a mention that opens a sentence or a clause (after . , ; : ! ? or a new line)
+            // addresses that agent too, so both get the message (a friend's report, 31 Dec). "ask @C" stays a reference.
+            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(text ?? "", @"(?:[.,;:!?\n]|^)[ \t]*@([\w.-]+)(?=[\s,:]+\S)"))
+            {
+                if (m.Index < leadEnd) continue;
+                var n = m.Groups[1].Value.TrimEnd('.', '-');
+                if (n.Equals("all", StringComparison.OrdinalIgnoreCase)) continue;
+                var f = find(n);
+                if (f != null && !recipients.Contains(f)) recipients.Add(f);
+            }
             foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(text ?? "", @"(?<![\w@])@([\w.-]+)"))
             {
                 if (m.Index < leadEnd) continue;
+                if (recipients.Any(r => r.Name.Equals(m.Groups[1].Value.TrimEnd('.', '-'), StringComparison.OrdinalIgnoreCase))) continue;
                 var f = find(m.Groups[1].Value.TrimEnd('.', '-'));
                 if (f != null && !refs.Contains(f)) refs.Add(f);
             }
@@ -624,7 +635,10 @@ namespace AIHub
             foreach (var a in to)
             {
                 string err;
-                var m = PostMessage("user", a.Name, text + TaskNote(a.ChatId == fromChat ? task : null) + RefsNote(refs ?? new List<Agent>(), a, fromChat), 0, false, files, a.ChatId, false, out err);
+                var others = to.Where(x => x != a).Select(x => x.Name).ToList();
+                var co = others.Count == 0 ? "" : "\n\n[hub] The user sent this same message to " + string.Join(", ", others) +
+                    " as well. Each of you does the part addressed to you; reach the others with send_message (to = the name) when you need to.";
+                var m = PostMessage("user", a.Name, text + TaskNote(a.ChatId == fromChat ? task : null) + co + RefsNote(refs ?? new List<Agent>(), a, fromChat), 0, false, files, a.ChatId, false, out err);
                 if (err != null) { error = (error == null ? "" : error + "\n") + a.Name + ": " + err; continue; }
                 sent.Add(a.Name); ids.Add(m.Id);
                 if (a.ChatId != fromChat) AddItem(a.ChatId, "user", a.Name, a.Name, "(sent from " + WhereOf(fromChat) + ") " + text, files, new List<int> { m.Id });

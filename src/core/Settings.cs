@@ -39,6 +39,7 @@ namespace AIHub
         public string claudeModel { get; set; }
         public string codexModel { get; set; }
         public string agentChips { get; set; }     // agents above the chat: "working" (default), "all" or "hidden"
+        public int seenLog { get; set; }           // newest update log entry already shown (UpdateLog)
         public bool skipUpdateCheck { get; set; }  // true = do not look for a new version on launch
         public int permVersion { get; set; }      // 1 = Claude default moved from acceptEdits to auto
         public string codexEffort { get; set; }   // model_reasoning_effort for GPT agents ("" = high)
@@ -58,7 +59,7 @@ namespace AIHub
 
         public Settings()
         {
-            maxConcurrent = 4; maxDepth = 2; maxAgents = 12; maxMessagesPerPair = 12; port = 0; claudeCompactAt = 160000; codexCompactAt = 160000; toolOutputChars = 12000;
+            maxConcurrent = 4; maxDepth = 2; maxAgents = 12; maxMessagesPerPair = 30; port = 0; claudeCompactAt = 160000; codexCompactAt = 160000; toolOutputChars = 12000;
             workDir = ""; claudePath = ""; codexPath = "";
             claudePermissionMode = "auto"; codexSandbox = "workspace-write";
             claudeModel = ""; codexModel = ""; claudeExtraArgs = ""; codexExtraArgs = "";

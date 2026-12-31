@@ -187,6 +187,7 @@ namespace AIHub
                 UpdateStatus();
                 input.Focus();
                 if (!hub.Cfg.skipUpdateCheck) _ = CheckForUpdates(true);
+                if (hub.Cfg.seenLog < UpdateLog.LocalVersion) DispatcherTimer.RunOnce(() => ShowUpdateLog(true), TimeSpan.FromMilliseconds(900));
                 if (Program.Restarted)
                 {
                     // started by the previous AI Hub, which had the focus: Windows may open it minimized or behind
@@ -294,10 +295,31 @@ namespace AIHub
             var go = V.Btn("Update and restart", "primary", "update"); go.HorizontalAlignment = HorizontalAlignment.Left;
             ToolTip.SetTip(go, string.Join("\n", info.Changes.Select(c => "• " + c)));
             go.Click += (s, e) => ApplyUpdate();
-            sp.Children.Add(go);
+            var coming = info.Log.Where(x => x.Version > UpdateLog.LocalVersion).ToList();
+            if (coming.Count > 0)
+            {
+                var row = new StackPanel { Orientation = Orientation.Horizontal };
+                var what = V.Btn("What's new", "ghost"); what.Margin = new Thickness(6, 0, 0, 0);
+                what.Click += (s, e) => { _ = new UpdateLogWindow(coming, "In the next update", 0).ShowDialog(this); };
+                row.Children.Add(go); row.Children.Add(what);
+                sp.Children.Add(row);
+            }
+            else sp.Children.Add(go);
             updateBar.Background = V.B("AccentSoftBrush");
             updateBar.Child = sp;
             updateBar.IsVisible = true;
+        }
+
+        // The update log. After an update (auto): the updates not seen yet; else every update, the unseen ones marked New.
+        void ShowUpdateLog(bool auto)
+        {
+            var all = UpdateLog.Local;
+            int seen = hub.Cfg.seenLog;
+            var list = auto ? all.Where(x => x.Version > seen).ToList() : all;
+            if (auto && seen == 0) list = all.Take(1).ToList();
+            hub.Cfg.seenLog = UpdateLog.LocalVersion; try { hub.Cfg.Save(); } catch { }
+            if (list.Count == 0) return;
+            _ = new UpdateLogWindow(list, auto ? "AI Hub was updated" : "What's new", auto ? 0 : seen).ShowDialog(this);
         }
 
         // "Update and restart": a progress window while AI Hub pulls, builds and installs the new version itself, then it
@@ -408,6 +430,9 @@ namespace AIHub
                 try { await CheckForUpdates(false); }
                 finally { bUpdate.IsEnabled = true; label.Text = "Check for updates"; }
             };
+            var bNews = V.Btn("What's new", "ghost", "doc");
+            ToolTip.SetTip(bNews, "The update log: new things and fixes of every update");
+            bNews.Click += (s, e) => ShowUpdateLog(false);
             var bPhone = V.Btn("Phone", "ghost", "phone");
             ToolTip.SetTip(bPhone, "Follow and answer your chats from your phone through a relay server");
             bPhone.Click += async (s, e) => { if (hub.Companion != null) await new PhoneWindow(hub).ShowDialog(this); };
@@ -421,7 +446,7 @@ namespace AIHub
             var bLogs = V.Btn("Open logs folder", "ghost", "folder");
             bLogs.Click += (s, e) => V.OpenPath(hub.LogDir);
             foot.Children.Add(updateBar);
-            foreach (var b in new[] { bSettings, bPhone, bUpdate, bStop, bLogs }) { b.HorizontalAlignment = HorizontalAlignment.Stretch; b.HorizontalContentAlignment = HorizontalAlignment.Left; foot.Children.Add(b); }
+            foreach (var b in new[] { bSettings, bPhone, bUpdate, bNews, bStop, bLogs }) { b.HorizontalAlignment = HorizontalAlignment.Stretch; b.HorizontalContentAlignment = HorizontalAlignment.Left; foot.Children.Add(b); }
             DockPanel.SetDock(foot, Dock.Bottom); dock.Children.Add(foot);
             var sep = new Border { Height = 1, Background = V.B("LineBrush"), Margin = new Thickness(14, 0, 14, 0) };
             DockPanel.SetDock(sep, Dock.Bottom); dock.Children.Add(sep);

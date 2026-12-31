@@ -32,6 +32,7 @@
     <Compile Include="src\core\**\*.cs" />
     <Compile Include="src\app\**\*.cs" />
     <AvaloniaResource Include="src\app\Assets\**" />
+    <EmbeddedResource Include="CHANGELOG.md" LogicalName="AIHub.CHANGELOG.md" />
   </ItemGroup>
 
   <ItemGroup>

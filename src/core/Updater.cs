@@ -13,6 +13,7 @@ namespace AIHub
         public int Behind;          // commits waiting on the upstream branch
         public string Upstream = "";
         public List<string> Changes = new List<string>();   // one line per commit, newest first
+        public List<LogEntry> Log = new List<LogEntry>();   // the update log of the upstream version
         public string Error;        // why the check could not run (null when it did)
     }
 
@@ -72,6 +73,7 @@ namespace AIHub
                     if (n > 0)
                         info.Changes = Git("log --format=%s HEAD..@{u}", 10000, out code)
                             .Split('\n').Select(s => s.Trim()).Where(s => s.Length > 0).Take(8).ToList();
+                    if (n > 0) { var log = Git("show @{u}:CHANGELOG.md", 10000, out code); if (code == 0) info.Log = UpdateLog.Parse(log); }
                 }
                 catch (Exception ex) { info.Error = ex.Message; }
                 return info;

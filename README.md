@@ -56,6 +56,12 @@ calls `read_inbox`). Until then the message shows **Not read yet · Cancel**: Ca
 sees it, and the bubble fades with "Cancelled before it was read". Sent to several agents at once, it is taken back
 from those that have not read it yet.
 
+## What's new (update log)
+
+"What's new" in the sidebar lists the new things, changes and fixes of every update, from `CHANGELOG.md` (built into
+the app). It opens by itself after an update, and the update banner has a "What's new" button that shows what the next
+update brings before you install it. Each change adds its entry to `CHANGELOG.md` in the same commit.
+
 ## Task list of each chat
 
 <img src="docs/screenshots/tasks-panel.png" width="420" align="right" alt="Tasks tab: a task split into sub tasks and sub sub tasks, each with its owner and progress">
@@ -131,7 +137,9 @@ Type `@` in the message box for a list of agents (this chat first, then every ot
 - Mentions that **open** the message are the recipients: `@Pip @Pop check the build` goes to both, shown once as
   "You -> Pip, Pop". `@all` = the agents of the chat that are working (or queued or paused); with none of them the message
   is refused. They win over the To button.
-- Mentions **inside** the text point an agent out: `@Pip ask @KeepDorm how the beds were made` goes to Pip only,
+- A mention that opens a sentence or a clause addresses that agent too: `@Pip check the build, @Pop fix what Pip finds`
+  goes to both, and each is told who else got it.
+- Other mentions **inside** the text point an agent out: `@Pip ask @KeepDorm how the beds were made` goes to Pip only,
   with a note naming KeepDorm, its model, status, chat and task, so Pip can `send_message` / `ask` it.
 - The To button lists the agents of every chat. Agents can message an agent of another chat by its exact name; the
   message shows in both chats.
@@ -191,7 +199,7 @@ until the file is released), `release_file(path, give_to?, note?)` and `file_sta
 - max agents running at once (default 4; extra runs queue)
 - max spawn depth (default 2)
 - max agents per chat per session (default 12)
-- max messages between any two agents (default 12), which stops two AIs from ping-ponging forever. It counts per
+- max messages between any two agents (default 30), which stops two AIs from ping-ponging forever. It counts per
   prompt: each message you send starts it again (a checkbox counts it over the whole session instead)
 - Stop per agent (agent panel, or right-click its chip) and "Stop all agents". These kill only processes AI Hub
   started, by PID, with their child processes.
